@@ -3,6 +3,7 @@
 // Strictly read-only allowlist; projects numeric/structural telemetry in-renderer and strips all prompts,
 // message text, snippets, tool payloads, and token breakdown trees before crossing CDP.
 import crypto from 'node:crypto';
+import { RENDERER_FORK_HELPERS_SRC } from './ephemeral-fork.mjs';
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_METHODS = new Set(['Probe', 'PeekContextState', 'CheckHostIdleState', 'GetUserStatus', 'RetrieveUserQuotaSummary', 'GetAllCascadeTrajectories', 'GetCascadeTrajectory']);
@@ -13,6 +14,7 @@ export {
   camelToUpperSnake,
   normalizeApiProvider,
   extractModelLabelMap,
+  extractModelEnums,
   normalizeRendererUserStatus,
   normalizeRendererQuotaSummary,
   normalizeRendererSummaries,
@@ -205,6 +207,7 @@ const estStrTok = (str) => {
   }
   return Math.ceil((str.length - nonAscii) / 4 + nonAscii / 1.5);
 };
+${RENDERER_FORK_HELPERS_SRC}
 const extractReduxSums = (st) => {
   if (!st || typeof st.getState !== 'function') return null;
   try {
@@ -598,7 +601,7 @@ const collectVisibleSubagentIds = (mainIds) => {
         const explicitParent = String(
           st.parentConversationId || st.parentCascadeId || (tm && (tm.parentConversationId || tm.parentCascadeId)) || ''
         ).trim().toLowerCase();
-        if (st.isSubagent === true || (tm && tm.isSubagent === true) || (guidRe.test(explicitParent) && explicitParent !== selfId)) {
+        if (!isForkSum(st) && (st.isSubagent === true || (tm && tm.isSubagent === true) || (guidRe.test(explicitParent) && explicitParent !== selfId))) {
           if (selfId) addSub(selfId, explicitParent);
         }
         const parentId = selfId;
@@ -666,7 +669,7 @@ const execWithLs = async (activeLs, retry = false) => {
             clientModelConfigs: cfgs.slice(0, 256).map((c) => ({
               label: c && c.label,
               modelId: c && c.modelId,
-              modelOrAlias: c && c.modelOrAlias && c.modelOrAlias.choice ? { choice: { case: c.modelOrAlias.choice.case, value: choiceVal(c.modelOrAlias.choice.value) } } : undefined,
+              modelOrAlias: c && c.modelOrAlias ? (c.modelOrAlias.choice ? { choice: { case: c.modelOrAlias.choice.case, value: choiceVal(c.modelOrAlias.choice.value) } } : c.modelOrAlias.model !== undefined ? { model: choiceVal(c.modelOrAlias.model) } : undefined) : undefined,
               quotaInfo: c && c.quotaInfo ? { remainingFraction: c.quotaInfo.remainingFraction, resetTime: ts(c.quotaInfo.resetTime) } : undefined,
             })),
           },
@@ -701,6 +704,7 @@ const execWithLs = async (activeLs, retry = false) => {
     const addStrs = (src, dst, ks) => { for (const k of ks) if (typeof src[k] === 'string' && src[k]) dst[k] = src[k]; return dst; };
     const projectSummaryEntry = (v) => {
       const tm = v.trajectoryMetadata && typeof v.trajectoryMetadata === 'object' ? v.trajectoryMetadata : null;
+      const vt = nnInt(v.trajectoryType), pRefs = projectParentRefs(v.parentReferences), tmt = tm ? nnInt(tm.trajectoryType) : undefined;
       return addStrs(v, {
         summary: typeof v.summary === 'string' && v.summary ? v.summary : undefined,
         stepCount: numVal(v.stepCount !== undefined ? v.stepCount : v.numTotalSteps),
@@ -710,17 +714,21 @@ const execWithLs = async (activeLs, retry = false) => {
         workspaces: Array.isArray(v.workspaces) ? v.workspaces.slice(0, 4).map((w) => ({ workspaceFolderAbsoluteUri: w && w.workspaceFolderAbsoluteUri })) : undefined,
         ...(v.subagent === true ? { subagent: true } : {}),
         ...(v.isSubagent === true ? { isSubagent: true } : {}),
+        ...(v.ephemeralFork === true ? { ephemeralFork: true } : {}),
+        ...(vt !== undefined ? { trajectoryType: vt } : {}),
+        ...(pRefs.length ? { parentReferences: pRefs } : {}),
         trajectoryMetadata: tm ? addStrs(tm, {
           parentConversationId: tm.parentConversationId,
           parentCascadeId: tm.parentCascadeId,
           rootConversationId: tm.rootConversationId,
           nestingDepth: numVal(tm.nestingDepth),
+          ...(tmt !== undefined ? { trajectoryType: tmt } : {}),
           ...(tm.isSubagent === true ? { isSubagent: true } : {}),
         }, ['subagentName', 'swarmId']) : undefined,
       }, ['parentConversationId', 'parentId', 'parentCascadeId', 'rootConversationId', 'swarmId', 'subagentName']);
     };
     const isSubSum = (v, k) => {
-      if (!v || typeof v !== 'object') return 0;
+      if (!v || typeof v !== 'object' || isForkSum(v)) return 0;
       const lo = k.toLowerCase(), tm = v.trajectoryMetadata;
       const pid = String(v.parentConversationId || tm?.parentConversationId || v.parentId || v.parentCascadeId || tm?.parentCascadeId || '').trim().toLowerCase();
       const rid = String(v.rootConversationId || tm?.rootConversationId || '').trim().toLowerCase();
@@ -829,7 +837,7 @@ const execWithLs = async (activeLs, retry = false) => {
       typeof params.lastStepCount === 'number' &&
       typeof params.lastStepSig === 'string' &&
       Boolean(params.lastStepSig) &&
-      params.lastStepCount === base?.totalSteps &&
+      (params.lastStepCount === base?.totalSteps || params.lastStepCount === base?.ownStepCount) &&
       params.lastStepSig === base?.lastStepSig;
     if (
       base &&
@@ -853,8 +861,9 @@ const execWithLs = async (activeLs, retry = false) => {
         data: {
           unchanged: true,
           status: base.rawStatus,
-          numTotalSteps: base.totalSteps,
-          numTotalGeneratorMetadata: base.totalGms,
+          numTotalSteps: base.ownStepCount ?? base.totalSteps,
+          numTotalGeneratorMetadata: base.ownGmCount ?? base.totalGms,
+          ...(base.rawTotalSteps !== undefined ? { rawTotalSteps: base.rawTotalSteps } : {}),
           lastStepSig: base.lastStepSig,
           ...(cwuHit ? { contextWindowUsage: cwuHit } : {}),
           ...(cmpHit ? { compactedAtStepIndices: cmpHit } : {}),
@@ -865,17 +874,23 @@ const execWithLs = async (activeLs, retry = false) => {
     const traj = (t && t.trajectory) || {}, rawSteps = Array.isArray(traj.steps) ? traj.steps : [], rawGms = Array.isArray(traj.generatorMetadata) ? traj.generatorMetadata : [];
     const liveState = readLiveAgentState(params.cascadeId), rawStatus = typeof (t && t.status) === 'bigint' ? Number(t.status) : (t && t.status);
     const totalSteps = numVal(t && t.numTotalSteps) ?? rawSteps.length, totalGms = numVal(t && t.numTotalGeneratorMetadata) ?? rawGms.length;
-    const contextWindowUsage = (liveState && liveState.contextWindowUsage) || projectContextWindowUsage((t && t.contextWindowUsage) || traj.contextWindowUsage);
-    const compactedAtStepIndices = (liveState && liveState.compactedAtStepIndices) || projectCompactedIndices((t && (t.compactedAtStepIndices || t.compactionInfo)) || traj.compactedAtStepIndices || traj.compactionInfo);
+    const selfId = String(traj.cascadeId || params.cascadeId || '').trim().toLowerCase();
+    const fk = sliceForkRenderer(
+      traj, selfId, rawSteps, rawGms,
+      (liveState && liveState.contextWindowUsage) || projectContextWindowUsage((t && t.contextWindowUsage) || traj.contextWindowUsage),
+      (liveState && liveState.compactedAtStepIndices) || projectCompactedIndices((t && (t.compactedAtStepIndices || t.compactionInfo)) || traj.compactedAtStepIndices || traj.compactionInfo)
+    );
+    const { forkBase, trajectoryType, rawTm, rawRefs, cwu: contextWindowUsage, cmp: compactedAtStepIndices, postGms, getCm } = fk;
+    const ownStepCount = forkBase > 0 ? rawSteps.length - forkBase : totalSteps, ownGmCount = forkBase > 0 ? postGms.length : totalGms;
     const lRaw = rawSteps.length > 0 ? rawSteps[rawSteps.length - 1] : null, lM = (lRaw && lRaw.metadata) || {};
-    const lGm = rawGms.length > 0 ? rawGms[rawGms.length - 1] : null, lCm = lGm && ((lGm.metadata && lGm.metadata.case === 'chatModel' && lGm.metadata.value) || lGm.chatModel), lU = lCm && lCm.usage;
+    const lGm = rawGms.length > 0 ? rawGms[rawGms.length - 1] : null, lCm = getCm(lGm), lU = lCm && lCm.usage;
     const lSt = typeof (lRaw && lRaw.status) === 'bigint' ? Number(lRaw.status) : (lRaw && lRaw.status) ?? '';
     const lastStepSig = [rawStatus ?? '', rawSteps.length, totalGms, ((lRaw && lRaw.step && lRaw.step.case) || '') + ':' + lSt + ':' + tsSec(lM.completedAt) + ':' + tsSec(lM.startedAt) + ':' + tsSec(lM.createdAt), lU ? (numStr(lU.inputTokens) || '') + ':' + (numStr(lU.outputTokens) || '') : '', contextWindowUsage ? contextWindowUsage.estimatedTokensUsed + ':' + (contextWindowUsage.maxContextTokens ?? '') + ':' + (contextWindowUsage.estimatedAfterCompaction ? 1 : 0) + ':' + (contextWindowUsage.lastStepIndex ?? '') : '', compactedAtStepIndices ? compactedAtStepIndices.length + ':' + compactedAtStepIndices[compactedAtStepIndices.length - 1] : ''].join('|');
-    saveTrajBaseline({ rawStatus, totalSteps, totalGms, lastStepSig, contextWindowUsage, compactedAtStepIndices });
-    if (params.force !== true && typeof params.lastStepCount === 'number' && typeof params.lastStepSig === 'string' && params.lastStepSig && params.lastStepCount === totalSteps && params.lastStepSig === lastStepSig) {
-      return { ok: true, data: { unchanged: true, status: rawStatus, numTotalSteps: totalSteps, numTotalGeneratorMetadata: totalGms, lastStepSig, ...(contextWindowUsage ? { contextWindowUsage } : {}), ...(compactedAtStepIndices ? { compactedAtStepIndices } : {}) } };
+    saveTrajBaseline({ rawStatus, totalSteps, totalGms, ownStepCount, ownGmCount, ...(forkBase > 0 ? { rawTotalSteps: totalSteps } : {}), lastStepSig, contextWindowUsage, compactedAtStepIndices });
+    if (params.force !== true && typeof params.lastStepCount === 'number' && typeof params.lastStepSig === 'string' && params.lastStepSig && params.lastStepSig === lastStepSig && (params.lastStepCount === ownStepCount || params.lastStepCount === totalSteps)) {
+      return { ok: true, data: { unchanged: true, status: rawStatus, numTotalSteps: ownStepCount, numTotalGeneratorMetadata: ownGmCount, ...(forkBase > 0 ? { rawTotalSteps: totalSteps } : {}), lastStepSig, ...(contextWindowUsage ? { contextWindowUsage } : {}), ...(compactedAtStepIndices ? { compactedAtStepIndices } : {}) } };
     }
-    const steps = rawSteps.map((s) => {
+    const steps = (forkBase > 0 ? rawSteps.slice(forkBase) : rawSteps).map((s) => {
       const sc = (s && s.step && s.step.case) || '';
       const sv = (s && s.step && s.step.value) || null;
       const m = (s && s.metadata) || {};
@@ -932,83 +947,44 @@ const execWithLs = async (activeLs, retry = false) => {
       }
       return item;
     });
-    const gms = [];
-    for (let i = 0; i < rawGms.length; i += 1) {
-      const g = rawGms[i];
-      const cm = g && ((g.metadata && g.metadata.case === 'chatModel' && g.metadata.value) || g.chatModel);
-      if (!cm || !cm.usage) continue;
-      const u = cm.usage;
-      const csm = cm.chatStartMetadata;
-      const cw = csm && csm.contextWindowMetadata;
-      const cmMeta = cm.customMetadata && typeof cm.customMetadata === 'object'
-        ? { used_claude: cm.customMetadata.used_claude, used_non_gemini_model: cm.customMetadata.used_non_gemini_model }
-        : undefined;
-      gms.push({
-        stepIndices: Array.isArray(g.stepIndices) ? g.stepIndices.map(Number) : [],
+    const mapGm = (cm, si) => {
+      const u = cm.usage, csm = cm.chatStartMetadata, cw = csm && csm.contextWindowMetadata;
+      const cmMeta = cm.customMetadata && typeof cm.customMetadata === 'object' ? { used_claude: cm.customMetadata.used_claude, used_non_gemini_model: cm.customMetadata.used_non_gemini_model, ...(typeof cm.customMetadata.model_enum === 'string' && cm.customMetadata.model_enum ? { model_enum: cm.customMetadata.model_enum } : {}) } : undefined;
+      const rawStart = csm ? numVal(csm.startStepIndex) : undefined;
+      const startStepIndex = rawStart !== undefined ? (forkBase > 0 ? (rawStart >= forkBase ? rawStart - forkBase : 0) : rawStart) : undefined;
+      return {
+        stepIndices: si,
         chatModel: {
-          model: numVal(cm.model),
-          modelDisplayName: typeof cm.modelDisplayName === 'string' ? cm.modelDisplayName : undefined,
-          responseModel: typeof cm.responseModel === 'string' ? cm.responseModel : undefined,
-          responseModelFull: typeof cm.responseModelFull === 'string' ? cm.responseModelFull : undefined,
-          customMetadata: cmMeta,
-          timeToFirstToken: dur(cm.timeToFirstToken),
-          streamingDuration: dur(cm.streamingDuration),
-          usage: {
-            model: numVal(u.model),
-            inputTokens: numStr(u.inputTokens),
-            outputTokens: numStr(u.outputTokens),
-            thinkingOutputTokens: numStr(u.thinkingOutputTokens),
-            responseOutputTokens: numStr(u.responseOutputTokens),
-            cacheWriteTokens: numStr(u.cacheWriteTokens),
-            cacheReadTokens: numStr(u.cacheReadTokens),
-            apiProvider: u.apiProvider,
-            messageId: typeof u.messageId === 'string' ? u.messageId : undefined,
-            responseId: typeof u.responseId === 'string' ? u.responseId : undefined,
-          },
-          retryInfos: Array.isArray(cm.retryInfos)
-            ? cm.retryInfos
-                .filter((ri) => ri && ri.usage)
-                .map((ri) => ({
-                  usage: {
-                    outputTokens: numStr(ri.usage.outputTokens),
-                    responseOutputTokens: numStr(ri.usage.responseOutputTokens),
-                    thinkingOutputTokens: numStr(ri.usage.thinkingOutputTokens),
-                  },
-                }))
-            : [],
-          chatStartMetadata: csm
-            ? {
-                createdAt: ts(csm.createdAt),
-                startStepIndex: numVal(csm.startStepIndex),
-                checkpointIndex: numVal(csm.checkpointIndex),
-                stepsCoveredByCheckpoint: numVal(csm.stepsCoveredByCheckpoint),
-                contextWindowMetadata: cw
-                  ? {
-                      estimatedTokensUsed: numVal(cw.estimatedTokensUsed ?? (cw.tokenBreakdown && cw.tokenBreakdown.totalTokens)),
-                      maxContextTokens: numVal(cw.maxContextTokens),
-                    }
-                  : undefined,
-              }
-            : undefined,
+          model: numVal(cm.model), modelDisplayName: typeof cm.modelDisplayName === 'string' ? cm.modelDisplayName : undefined,
+          responseModel: typeof cm.responseModel === 'string' ? cm.responseModel : undefined, responseModelFull: typeof cm.responseModelFull === 'string' ? cm.responseModelFull : undefined,
+          customMetadata: cmMeta, timeToFirstToken: dur(cm.timeToFirstToken), streamingDuration: dur(cm.streamingDuration),
+          usage: { model: numVal(u.model), inputTokens: numStr(u.inputTokens), outputTokens: numStr(u.outputTokens), thinkingOutputTokens: numStr(u.thinkingOutputTokens), responseOutputTokens: numStr(u.responseOutputTokens), cacheWriteTokens: numStr(u.cacheWriteTokens), cacheReadTokens: numStr(u.cacheReadTokens), apiProvider: u.apiProvider, messageId: typeof u.messageId === 'string' ? u.messageId : undefined, responseId: typeof u.responseId === 'string' ? u.responseId : undefined },
+          retryInfos: Array.isArray(cm.retryInfos) ? cm.retryInfos.filter((ri) => ri && ri.usage).map((ri) => ({ usage: { outputTokens: numStr(ri.usage.outputTokens), responseOutputTokens: numStr(ri.usage.responseOutputTokens), thinkingOutputTokens: numStr(ri.usage.thinkingOutputTokens) } })) : [],
+          chatStartMetadata: csm ? { createdAt: ts(csm.createdAt), startStepIndex, checkpointIndex: numVal(csm.checkpointIndex), stepsCoveredByCheckpoint: numVal(csm.stepsCoveredByCheckpoint), contextWindowMetadata: cw ? { estimatedTokensUsed: numVal(cw.estimatedTokensUsed ?? (cw.tokenBreakdown && cw.tokenBreakdown.totalTokens)), maxContextTokens: numVal(cw.maxContextTokens) } : undefined } : undefined,
         },
-      });
-    }
-    return {
-      ok: true,
-      data: {
-        status: rawStatus,
-        numTotalSteps: numVal(t && t.numTotalSteps),
-        numTotalGeneratorMetadata: numVal(t && t.numTotalGeneratorMetadata),
-        lastStepSig,
-        ...(contextWindowUsage ? { contextWindowUsage } : {}),
-        ...(compactedAtStepIndices ? { compactedAtStepIndices } : {}),
-        trajectory: {
-          cascadeId: traj.cascadeId || params.cascadeId,
-          steps,
-          generatorMetadata: gms,
-        },
+      };
+    };
+    const gms = [];
+    if (forkBase > 0) for (let i = 0; i < postGms.length; i += 1) gms.push(mapGm(postGms[i].cm, postGms[i].si));
+    else for (let i = 0; i < rawGms.length; i += 1) { const g = rawGms[i], cm = getCm(g); if (cm && cm.usage) gms.push(mapGm(cm, Array.isArray(g.stepIndices) ? g.stepIndices.map(Number) : [])); }
+    const trajMeta = projectTrajMeta(rawTm), parentReferences = projectParentRefs(rawRefs);
+    const dataObj = {
+      status: rawStatus,
+      numTotalSteps: forkBase > 0 ? steps.length : numVal(t && t.numTotalSteps),
+      numTotalGeneratorMetadata: forkBase > 0 ? gms.length : numVal(t && t.numTotalGeneratorMetadata),
+      ...(forkBase > 0 ? { rawTotalSteps: totalSteps } : {}),
+      lastStepSig,
+      ...(contextWindowUsage ? { contextWindowUsage } : {}),
+      ...(compactedAtStepIndices ? { compactedAtStepIndices } : {}),
+      trajectory: {
+        cascadeId: traj.cascadeId || params.cascadeId, steps, generatorMetadata: gms,
+        ...(trajectoryType !== undefined ? { trajectoryType } : {}),
+        ...(trajMeta ? { metadata: trajMeta } : {}),
+        ...(parentReferences.length ? { parentReferences } : {}),
+        ...(forkBase > 0 ? { _forkSliced: true } : {}),
       },
     };
+    return steps.length >= 256 || gms.length >= 128 ? { ok: true, packed: JSON.stringify(dataObj) } : { ok: true, data: dataObj };
   }
   return { ok: false, error: 'unsupported_method' };
 };

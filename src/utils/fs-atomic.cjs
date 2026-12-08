@@ -107,7 +107,7 @@ function assertPathChainNoSymlinks(targetPath, label = 'path') {
     try {
       const st = fs.lstatSync(cur);
       if (st.isSymbolicLink()) {
-        if (isDarwinSystemRootSymlink(cur)) {
+        if (isDarwinSystemRootSymlink(cur) || fsSafe.isTrustedWindowsGeminiRootJunction(cur)) {
           lastStat = fs.statSync(cur);
           continue;
         }
@@ -134,7 +134,7 @@ async function assertPathChainNoSymlinksAsync(targetPath, label = 'path') {
     try {
       const st = await fs.promises.lstat(cur);
       if (st.isSymbolicLink()) {
-        if (await isDarwinSystemRootSymlinkAsync(cur)) {
+        if (await isDarwinSystemRootSymlinkAsync(cur) || fsSafe.isTrustedWindowsGeminiRootJunction(cur)) {
           lastStat = await fs.promises.stat(cur);
           continue;
         }
@@ -350,7 +350,10 @@ function hasSymlinkSegment(rootDir, targetPath) {
     cur = path.join(cur, part);
     try {
       const st = fs.lstatSync(cur);
-      if (st.isSymbolicLink()) return true;
+      if (st.isSymbolicLink()) {
+        if (isDarwinSystemRootSymlink(cur) || fsSafe.isTrustedWindowsGeminiRootJunction(cur)) continue;
+        return true;
+      }
     } catch (err) {
       if (err && err.code === 'ENOENT') break;
       return true;

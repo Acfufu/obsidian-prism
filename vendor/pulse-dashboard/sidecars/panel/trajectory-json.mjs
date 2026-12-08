@@ -10,7 +10,8 @@ const contextWindowMetadata={estimatedTokensUsed:scalar,maxContextTokens:scalar}
 const contextWindowUsage={generatorMetadataIndex:scalar,lastStepIndex:scalar,estimatedTokensUsed:scalar,maxContextTokens:scalar,estimatedAfterCompaction:scalar};
 const compactedAtStepIndices={'*':scalar};
 const compactionInfo={compactedAtStepIndices};
-const generators={'*':{stepIndices:{'*':scalar},chatModel:{usage,model:scalar,modelDisplayName:scalar,responseModel:scalar,
+const customMetadata={used_claude:scalar,used_non_gemini_model:scalar,model_enum:scalar};
+const generators={'*':{stepIndices:{'*':scalar},chatModel:{usage,model:scalar,modelDisplayName:scalar,selectedModel:scalar,responseModel:scalar,responseModelFull:scalar,customMetadata,
  streamingDuration:duration,timeToFirstToken:duration,retryInfos:{'*':{usage}},
  chatStartMetadata:{createdAt:scalar,startStepIndex:scalar,checkpointIndex:scalar,stepsCoveredByCheckpoint:scalar,contextWindowMetadata}}}};
 const subagentResult={conversationId:guid},subagentResults={'*':subagentResult};
@@ -27,7 +28,7 @@ const trajectoryMetadata={parentConversationId:guid,rootConversationId:guid,nest
 const summary={summary:scalar,stepCount:scalar,lastModifiedTime:duration,createdTime:duration,status:scalar,lastUserInputStepIndex:scalar,
  hasActiveChildren:scalar,hasRunningSubagents:scalar,notFullyIdle:scalar,trajectoryMetadata,workspaces,workspaceUri:scalar,workspacePath:scalar};
 const summaryEntry=Symbol('summaryEntry'),summaries={[summaryEntry]:summary};
-const objectOnly=new Set([subagentResult,invokeSubagent,checkpoint,contextWindowMetadata,contextWindowUsage,compactionInfo,workspaceEntry,trajectoryMetadata,summary,summaries]);
+const objectOnly=new Set([customMetadata,subagentResult,invokeSubagent,checkpoint,contextWindowMetadata,contextWindowUsage,compactionInfo,workspaceEntry,trajectoryMetadata,summary,summaries]);
 const arrayOnly=new Set([subagentResults,compactedAtStepIndices,workspaces]);
 const structured=node=>objectOnly.has(node)||arrayOnly.has(node);
 const stringAllowed=node=>node===scalar||typeof node==='object'&&!structured(node);

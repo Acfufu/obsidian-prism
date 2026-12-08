@@ -340,6 +340,7 @@ export function loadUsageDiskCache(tel) {
           lastModifiedSec: lm,
           ...(dbMtimeSec > 0 ? { dbMtimeSec } : {}),
           ...(dbSize > 0 ? { dbSize } : {}),
+          ...(v.wsResolved ? { wsResolved: 1 } : {}),
           record: clean,
         });
       }
@@ -464,7 +465,8 @@ function isUsageCacheEntryEqual(a, b) {
     (a.stepCount || 0) !== (b.stepCount || 0) ||
     (a.lastModifiedSec || 0) !== (b.lastModifiedSec || 0) ||
     (a.dbMtimeSec || 0) !== (b.dbMtimeSec || 0) ||
-    (a.dbSize || 0) !== (b.dbSize || 0)
+    (a.dbSize || 0) !== (b.dbSize || 0) ||
+    Boolean(a.wsResolved) !== Boolean(b.wsResolved)
   ) {
     return false;
   }
@@ -486,12 +488,14 @@ export function putUsageDiskCache(tel, id, stepCount, lastModifiedSec, record, s
   const bucket = getUsageDiskCacheScope(tel, safeScope, true);
   const key = id.toLowerCase();
   const existing = bucket.get(key);
+  const wsResolved = Boolean(diskMeta?.wsResolved || existing?.wsResolved);
   if (existing && hasRealUsageRecord(existing.record) && !hasRealUsageRecord(cleanRec)) {
     const cleanExisting = sanitizeUsageRecord(id, existing.record);
     const nextReal = {
       ...existing,
       ...(dbMtimeSec > 0 ? { dbMtimeSec } : {}),
       ...(dbSize > 0 ? { dbSize } : {}),
+      ...(wsResolved ? { wsResolved: 1 } : {}),
       record: cleanExisting,
     };
     if (!isUsageCacheEntryEqual(existing, nextReal)) {
@@ -509,6 +513,7 @@ export function putUsageDiskCache(tel, id, stepCount, lastModifiedSec, record, s
     lastModifiedSec: lm,
     ...(dbMtimeSec > 0 ? { dbMtimeSec } : existing?.dbMtimeSec > 0 ? { dbMtimeSec: existing.dbMtimeSec } : {}),
     ...(dbSize > 0 ? { dbSize } : existing?.dbSize > 0 ? { dbSize: existing.dbSize } : {}),
+    ...(wsResolved ? { wsResolved: 1 } : {}),
     record: nextRecord,
   };
   // 字段等值 dirty diff 守卫：无变化严禁设 _usageCacheDirty 与触发 fsync 写盘

@@ -6,6 +6,7 @@ import { request, Agent as HttpAgent } from 'node:http';
 import { setImmediate as yieldStream } from 'node:timers/promises';
 import { platformPaths } from '../../compat/platform.mjs';
 import { discoverProcesses, httpLogPorts, extractHubPort } from './discovery.mjs';
+import { readDaemonJsonRecords, resolveDaemonProcesses, resolveCsrfTokenChain, isEndpointLossError } from './daemon-records.mjs';
 import { TrajectoryJson } from './trajectory-json.mjs';
 import { TrajectoryReader } from './trajectory-reader.mjs';
 import { QuotaForceRefreshGuard, quotaAccountHash, quotaContextKey, withoutQuotaForce } from '../../../../src/daemon/quota-guard.mjs';
@@ -42,18 +43,19 @@ function estimateJsonBytes(root, stopAt) {
   return est;
 }
 
-export function serverFromPorts(logPorts, processes) {
+export function serverFromPorts(logPorts, processes, opts = null) {
   const list = Array.isArray(processes) ? processes : [processes];
   const rows = list.filter(p => p && (/--standalone\b/.test(p.CommandLine || '') || p.HubPort || /--subclient_type(?:=|\s+)["']?ide["']?/i.test(p.CommandLine || '')));
   if (!rows.length) throw new Error('未找到 Antigravity 桌面后台');
+  const env = opts?.env;
 
   // 1) Explicit --hub-port match (IDE 2.6+ agy --hub)
   for (const row of rows) {
     const hubPort = row.HubPort || extractHubPort(row.CommandLine);
     const ports = new Set([row.Ports].flat().map(Number));
     if (hubPort && ports.has(hubPort)) {
-      const csrf = String(row.CommandLine || '').match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
-      if (csrf) return { port: hubPort, csrf, pid: row.ProcessId };
+      const { token } = resolveCsrfTokenChain({ commandLine: row.CommandLine, env });
+      if (token) return { port: hubPort, csrf: token, pid: row.ProcessId };
     }
   }
 
@@ -62,17 +64,17 @@ export function serverFromPorts(logPorts, processes) {
     const ports = new Set([rows[0].Ports].flat().map(Number));
     const port = logPorts.find(p => ports.has(p));
     if (!port) throw new Error('等待 Antigravity 本地接口启动');
-    const csrf = String(rows[0].CommandLine || '').match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
-    if (!csrf) throw new Error('当前版本未提供可用的本地检测凭据');
-    return { port, csrf, pid: rows[0].ProcessId };
+    const { token } = resolveCsrfTokenChain({ commandLine: rows[0].CommandLine, env });
+    if (!token) throw new Error('当前版本未提供可用的本地检测凭据');
+    return { port, csrf: token, pid: rows[0].ProcessId };
   }
 
   // 3) Multi-instance fallback: match the process that actively owns the most recent HTTP log port
   for (const candidatePort of logPorts) {
     const matching = rows.filter(r => new Set([r.Ports].flat().map(Number)).has(candidatePort));
     if (matching.length === 1) {
-      const csrf = String(matching[0].CommandLine || '').match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
-      if (csrf) return { port: candidatePort, csrf, pid: matching[0].ProcessId };
+      const { token } = resolveCsrfTokenChain({ commandLine: matching[0].CommandLine, env });
+      if (token) return { port: candidatePort, csrf: token, pid: matching[0].ProcessId };
     }
   }
 
@@ -84,33 +86,21 @@ export function serverFromDiscovery(log, processes) {
 }
 
 export class AntigravityClient {
-  constructor({ paths = platformPaths, readLog = readFile, logStat = stat, processes = discoverProcesses, now = Date.now, onRpc = null, cdpPort = null, debugPort = null, rendererRpc = null, scopeResolver = null, quotaGuard = null } = {}) {
-    this.paths = paths;
-    this.readLog = readLog;
-    this.logStat = logStat;
-    this.processes = processes;
-    this.now = now;
-    this.onRpc = onRpc;
+  constructor({ paths = platformPaths, readLog = readFile, logStat = stat, processes = discoverProcesses, readDaemonRecords = readDaemonJsonRecords, env = process.env, now = Date.now, onRpc = null, cdpPort = null, debugPort = null, rendererRpc = null, scopeResolver = null, quotaGuard = null } = {}) {
+    this.paths = paths; this.readLog = readLog; this.logStat = logStat; this.processes = processes;
+    this.readDaemonRecords = readDaemonRecords; this._customDaemonReader = readDaemonRecords !== readDaemonJsonRecords;
+    this.env = env; this.now = now; this.onRpc = onRpc;
     this.cdpPort = cdpPort ?? debugPort ?? null;
     this.rendererRpc = typeof rendererRpc === 'function' ? rendererRpc : null;
     this.scopeResolver = typeof scopeResolver === 'function' ? scopeResolver : null;
-    this._scopedDiscovery = new Map();
-    this._proxyTrajCache = new Map();
-    this._proxyTrajInFlight = new Map();
+    this._scopedDiscovery = new Map(); this._proxyTrajCache = new Map(); this._proxyTrajInFlight = new Map();
     this.agent = new HttpAgent({ keepAlive: true, keepAliveMsecs: 15000, maxSockets: 2, maxFreeSockets: 2, timeout: 25000 });
     this.reader = new TrajectoryReader(this);
     this._rendererOwnsQuotaGuard = !!quotaGuard;
     this._quotaForceRefreshGuard = quotaGuard || new QuotaForceRefreshGuard({ now: this.now });
   }
-  server = null;
-  discoveredAt = 0;
-  discovering = null;
-  lastScanAt = -Infinity;
-  retryAt = 0;
-  discoveryFailures = 0;
-  discoveryError = null;
-  _lastOsDiscoveryAt = 0;
-  _proxyCdpPort = null;
+  server = null; discoveredAt = 0; discovering = null; lastScanAt = -Infinity; _lastRescanAt = -Infinity;
+  retryAt = 0; discoveryFailures = 0; discoveryError = null; _lastOsDiscoveryAt = 0; _proxyCdpPort = null;
 
   setRendererRpc(fn) {
     this.rendererRpc = typeof fn === 'function' ? fn : null;
@@ -136,19 +126,9 @@ export class AntigravityClient {
     if (!scope || scope === 'local') return this;
     let slot = this._scopedDiscovery.get(scope);
     if (!slot) {
-      slot = {
-        server: null,
-        discoveredAt: 0,
-        discovering: null,
-        lastScanAt: -Infinity,
-        retryAt: 0,
-        discoveryFailures: 0,
-        discoveryError: null,
-      };
+      slot = { server: null, discoveredAt: 0, discovering: null, lastScanAt: -Infinity, _lastRescanAt: -Infinity, retryAt: 0, discoveryFailures: 0, discoveryError: null };
       this._scopedDiscovery.set(scope, slot);
-      while (this._scopedDiscovery.size > 32) {
-        this._scopedDiscovery.delete(this._scopedDiscovery.keys().next().value);
-      }
+      while (this._scopedDiscovery.size > 32) this._scopedDiscovery.delete(this._scopedDiscovery.keys().next().value);
     }
     return slot;
   }
@@ -226,44 +206,30 @@ export class AntigravityClient {
     for (const file of files) {
       try {
         let modifiedAt = null;
-        if (files.length > 1) {
-          try {
-            const info = await this.logStat(file);
-            if (Number.isFinite(info?.mtimeMs)) modifiedAt = info.mtimeMs;
-          } catch {}
-        }
+        if (files.length > 1) try { const info = await this.logStat(file); if (Number.isFinite(info?.mtimeMs)) modifiedAt = info.mtimeMs; } catch {}
         logs.push({ ports: httpLogPorts(await this.readLog(file, 'utf8')), modifiedAt });
-      } catch (error) {
-        logs.push({ error });
-      }
+      } catch (error) { logs.push({ error }); }
     }
     if (logs.every(entry => entry.error || Number.isFinite(entry.modifiedAt))) {
-      logs.sort((a, b) => {
-        const first = a.modifiedAt ?? -Infinity, second = b.modifiedAt ?? -Infinity;
-        return first === second ? 0 : second - first;
-      });
+      logs.sort((a, b) => (b.modifiedAt ?? -Infinity) - (a.modifiedAt ?? -Infinity));
     }
-    const expectedPorts = [...new Set(logs.flatMap(log => log.ports || []))];
-    const parsed = await this.processes({ expectedPorts, ...(cdpPort ? { cdpPort } : {}) });
+    const logPortsAll = [...new Set(logs.flatMap(log => log.ports || []))];
+    const readDaemonFn = (this._customDaemonReader || paths?.daemonDir || paths?.homeDir) ? this.readDaemonRecords : async () => [];
+    const { parsed, expectedPorts, daemonDirect } = await resolveDaemonProcesses({
+      logPortsAll, paths, cdpPort, processesFn: this.processes, readDaemonRecordsFn: readDaemonFn, env: this.env,
+    });
     if (!parsed || (Array.isArray(parsed) && !parsed.length)) {
-      if (typeof this.rendererRpc === 'function') {
-        try {
-          const probe = await this.rendererRpc('Probe', {});
-          if (probe && probe.available) {
-            slot.server = { port: 0, csrf: '', pid: cdpPort || 1, mode: 'renderer-proxy' };
-            slot._proxyCdpPort = cdpPort ?? null;
-            slot.discoveredAt = this.now();
-            return slot.server;
-          }
-        } catch {}
-      }
+      const fb = await this._tryProxyFallback(slot, cdpPort || 1);
+      if (fb) return fb;
       throw new Error('请先打开 Antigravity');
     }
+
+    if (daemonDirect) { slot.server = daemonDirect; slot.discoveredAt = this.now(); return slot.server; }
 
     // Allow hub-port resolution even if log files are absent
     if (Array.isArray(parsed) && parsed.some(r => r?.HubPort)) {
       try {
-        slot.server = serverFromPorts(expectedPorts, parsed);
+        slot.server = serverFromPorts(expectedPorts, parsed, { env: this.env });
         slot.discoveredAt = this.now();
         return slot.server;
       } catch {}
@@ -274,7 +240,7 @@ export class AntigravityClient {
       try {
         if (entry.error) throw entry.error;
         foundLog = true;
-        slot.server = serverFromPorts(entry.ports, parsed);
+        slot.server = serverFromPorts(entry.ports, parsed, { env: this.env });
         break;
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') lastError = error;
@@ -282,22 +248,27 @@ export class AntigravityClient {
     }
     if (!slot.server) {
       const primaryErr = lastError || new Error(foundLog ? '等待 Antigravity 本地接口启动' : '未找到 Antigravity 语言服务日志，请检查日志路径');
-      if (typeof this.rendererRpc === 'function') {
-        try {
-          const probe = await this.rendererRpc('Probe', {});
-          if (probe && probe.available) {
-            const firstPid = Array.isArray(parsed) && parsed[0]?.ProcessId ? Number(parsed[0].ProcessId) : (cdpPort || 1);
-            slot.server = { port: 0, csrf: '', pid: firstPid, mode: 'renderer-proxy' };
-            slot._proxyCdpPort = cdpPort ?? null;
-            slot.discoveredAt = this.now();
-            return slot.server;
-          }
-        } catch {}
-      }
+      const firstPid = Array.isArray(parsed) && parsed[0]?.ProcessId ? Number(parsed[0].ProcessId) : (cdpPort || 1);
+      const fb = await this._tryProxyFallback(slot, firstPid);
+      if (fb) return fb;
       throw primaryErr;
     }
     slot.discoveredAt = this.now();
     return slot.server;
+  }
+
+  async _tryProxyFallback(slot, pid, scope = 'local') {
+    if (typeof this.rendererRpc !== 'function') return null;
+    try {
+      const probe = await this.rendererRpc('Probe', {});
+      if (probe?.available) {
+        slot.server = { port: 0, csrf: '', pid, mode: 'renderer-proxy', ...(scope !== 'local' ? { scopeKey: scope } : {}) };
+        slot._proxyCdpPort = this._resolveCdpPort() ?? null;
+        slot.discoveredAt = this.now();
+        return slot.server;
+      }
+    } catch {}
+    return null;
   }
 
   _isProxySettled(data) {
@@ -351,7 +322,7 @@ export class AntigravityClient {
 
   _proxyContextSig(data) {
     if (!data || typeof data !== 'object') return { steps: 0, cwu: '', compact: '', used: null, afterCompact: false };
-    const stepsRaw = data.numTotalSteps ?? data.stepCount ?? data.trajectory?.steps?.length ?? 0;
+    const stepsRaw = data.rawTotalSteps ?? data.numTotalSteps ?? data.stepCount ?? data.trajectory?.steps?.length ?? 0;
     const steps = Number.isFinite(Number(stepsRaw)) && Number(stepsRaw) >= 0 ? Number(stepsRaw) : 0;
     const cwuObj = data.contextWindowUsage || data.trajectory?.contextWindowUsage;
     const cwu = cwuObj && typeof cwuObj === 'object'
@@ -613,17 +584,19 @@ export class AntigravityClient {
       });
       return received(result);
     } catch (error) {
-      const endpointLost = [401, 403].includes(error.status) || ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ENOTCONN'].includes(error.code);
+      const endpointLost = isEndpointLossError(error);
       if (proxy ? error?.nonTransport || NON_TRANSPORT_PROXY_ERR_RE.test(String(error?.message || '')) : !endpointLost) throw error;
-      if (slot.server === server) {
-        slot.server = null;
-        slot.discoveryError = error;
-        slot.retryAt = Math.max(slot.retryAt, slot.lastScanAt + 3000);
-      }
-      if (retry) {
-        await this.discover(proxy, scope);
+      if (slot.server === server) { slot.server = null; slot.discoveryError = error; }
+      const now = this.now(), canRescan = !Number.isFinite(slot._lastRescanAt) || now - slot._lastRescanAt >= 3000;
+      if (retry && !proxy && canRescan) {
+        slot._lastRescanAt = now; slot.retryAt = 0;
+        await this.discover(true, scope);
         return this.call(method, effectiveBody, false);
       }
+      if (!proxy && await this._tryProxyFallback(slot, this._resolveCdpPort() || 1, scope)) {
+        return received(await this._callRendererProxy(method, effectiveBody, scope));
+      }
+      if (retry && proxy) { await this.discover(true, scope); return this.call(method, effectiveBody, false); }
       throw error;
     }
   }

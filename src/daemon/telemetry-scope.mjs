@@ -3,6 +3,7 @@ import {
   buildRendererRpcExpression,
   buildRendererRpcCallExpression,
   extractModelLabelMap,
+  extractModelEnums,
   normalizeRendererUserStatus,
   normalizeRendererQuotaSummary,
   normalizeRendererSummaries,
@@ -328,8 +329,8 @@ export function createScopedRendererClient(tel, entry, scopeKey, extraOpts = nul
               try {
                 const peek = await tel.invokeRendererLsRpc('PeekContextState', { cascadeId }, routeOpts);
                 if (peek && typeof peek === 'object') {
-                  const pSteps = Number(peek.stepCount ?? hit.data?.numTotalSteps ?? 0) || 0;
-                  const cSteps = Number(hit.data?.numTotalSteps ?? hit.data?.trajectory?.steps?.length ?? 0) || 0;
+                  const pSteps = Number(peek.stepCount ?? hit.data?.rawTotalSteps ?? hit.data?.numTotalSteps ?? 0) || 0;
+                  const cSteps = Number(hit.data?.rawTotalSteps ?? hit.data?.numTotalSteps ?? hit.data?.trajectory?.steps?.length ?? 0) || 0;
                   const pCwu = peek.contextWindowUsage ? `${peek.contextWindowUsage.estimatedTokensUsed ?? ''}:${peek.contextWindowUsage.estimatedAfterCompaction ? 1 : 0}` : '';
                   const cCwu = hit.data?.contextWindowUsage ? `${hit.data.contextWindowUsage.estimatedTokensUsed ?? ''}:${hit.data.contextWindowUsage.estimatedAfterCompaction ? 1 : 0}` : '';
                   const pCmp = Array.isArray(peek.compactedAtStepIndices) && peek.compactedAtStepIndices.length ? `${peek.compactedAtStepIndices.length}:${peek.compactedAtStepIndices[peek.compactedAtStepIndices.length - 1]}` : '';
@@ -442,7 +443,7 @@ export async function invokeRendererLsRpc(tel, method, body = {}, opts = null) {
   if (!candidates.length) {
     throw new Error(getStorageMessage('waitingMainWindow', telLang));
   }
-  const timeoutMs = method === 'Probe' ? 2600 : 12000;
+  const timeoutMs = method === 'Probe' ? 2600 : method === 'GetCascadeTrajectory' ? 25000 : 12000;
   let lastErr = null;
   let dispatchedQuota = false;
   let emptyQuotaFallback = null;
@@ -505,7 +506,7 @@ export async function invokeRendererLsRpc(tel, method, body = {}, opts = null) {
         lastErr = new Error(String(res?.error || 'renderer_ls_unavailable'));
         continue;
       }
-      const raw = res.data;
+      const raw = typeof res.packed === 'string' ? JSON.parse(res.packed) : res.data;
       if (method === 'Probe') return raw;
       if (method === 'GetUserStatus') {
         const normalized = normalizeRendererUserStatus(raw);
@@ -516,6 +517,14 @@ export async function invokeRendererLsRpc(tel, method, body = {}, opts = null) {
           for (const [k, v] of labels.entries()) {
             if (tel._rendererModelLabels.size >= 256 && !tel._rendererModelLabels.has(k)) break;
             tel._rendererModelLabels.set(k, v);
+          }
+        }
+        const enums = extractModelEnums(normalized);
+        if (enums.size > 0) {
+          if (!tel._rendererModelEnums) tel._rendererModelEnums = new Map();
+          for (const [k, v] of enums.entries()) {
+            if (tel._rendererModelEnums.size >= 256 && !tel._rendererModelEnums.has(k)) break;
+            tel._rendererModelEnums.set(k, v);
           }
         }
         return normalized;

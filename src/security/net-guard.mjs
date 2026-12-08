@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import fsSafe from '../utils/fs-safe.cjs';
 
 export const BLOCKED_AI_PORTS = new Set([
   21, 22, 23, 25, 53, 110, 135, 139, 143, 445, 1433, 3306, 3389, 5432, 6379, 11211, 27017,
@@ -437,7 +438,7 @@ export function assertNoSymlink(filePath, { expectDir = false, platform = proces
     try {
       const st = f.lstatSync(cur);
       if (st.isSymbolicLink()) {
-        if (!isAllowedDarwinSystemSymlink(cur, platform, f)) {
+        if (!isAllowedDarwinSystemSymlink(cur, platform, f) && !fsSafe.isTrustedWindowsGeminiRootJunction(cur, { platform, fsImpl: f })) {
           throw new Error(`Refusing symbolic link path: ${cur}`);
         }
         if (cur === resolved) {

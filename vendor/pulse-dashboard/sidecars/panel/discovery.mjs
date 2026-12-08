@@ -7,6 +7,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
 import { performance } from 'node:perf_hooks';
+import { readDaemonJsonRecords, matchLiveDaemonRecords, isRemoteSshProcess } from './daemon-records.mjs';
 
 const exec = promisify(execFile);
 const languageServer = command => /(?:^|[\/\\])language_server(?:_(?:windows|linux|macos|darwin)(?:_(?:x64|arm|arm64))?)?(?:\.exe)?(?:\s|$)/i.test(command);
@@ -387,4 +388,24 @@ export async function discoverProcesses({ platform = process.platform, run = exe
   }
 
   return [];
+}
+
+/** Combine local daemon/*.json discovery with live process/port verification cleanly. */
+export async function discoverServers({
+  expectedPorts = [],
+  cdpPort = null,
+  daemonDir = '',
+  homeDir,
+  platform = process.platform,
+  readDaemonRecords = readDaemonJsonRecords,
+  processesFn = discoverProcesses,
+  ...rest
+} = {}) {
+  const daemonRecords = await readDaemonRecords({ daemonDir, ...(homeDir !== undefined ? { homeDir } : {}), platform }).catch(() => []);
+  const daemonPorts = daemonRecords.flatMap(r => [r.httpPort, r.httpsPort]).filter(validPort);
+  const mergedExpected = [...new Set([...expectedPorts, ...daemonPorts].map(Number).filter(validPort))];
+  const processes = await processesFn({ expectedPorts: mergedExpected, cdpPort, platform, ...rest });
+  const localProcs = Array.isArray(processes) ? processes.filter(p => !isRemoteSshProcess(p)) : [];
+  const matched = matchLiveDaemonRecords(daemonRecords, localProcs, { expectedPorts: mergedExpected });
+  return { processes: localProcs, daemonRecords, matched };
 }

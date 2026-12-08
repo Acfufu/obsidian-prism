@@ -116,7 +116,7 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
     return s > 0 ? s * 1000 + fl(toNum(ts.nanos) / 1e6) : 0;
   };
   const cleanM = (val) => {
-    const d = S(val?.modelDisplayName || val?.responseModel || val?.modelName || '').trim();
+    const d = S(val?.responseModelFull || val?.responseModel || val?.modelDisplayName || val?.selectedModel || val?.modelName || '').trim();
     if (d) return d;
     const m = val?.model, ms = isS(m) ? m.trim() : '';
     return ms ? (/^\d+$/.test(ms) ? 'Model #' + ms : ms) : m ? 'Model #' + m : 'unknown';

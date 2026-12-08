@@ -279,8 +279,35 @@ export function isSensitiveDirectoryPath(dirPath, opts = {}) {
   return false;
 }
 
+const TRUSTED_WIN_GEMINI_SUBDIRS = new Set(['config', 'antigravity', 'antigravity-cli']);
+
+export function resolveTrustedGeminiSubdir(subdir, homeDir = os.homedir()) {
+  const base = path.join(path.resolve(homeDir), '.gemini', subdir);
+  if (process.platform !== 'win32' || !TRUSTED_WIN_GEMINI_SUBDIRS.has(subdir)) {
+    return base;
+  }
+  try {
+    const lst = fs.lstatSync(base);
+    if (!lst.isSymbolicLink()) return base;
+    const st = fs.statSync(base);
+    if (!st.isDirectory()) return base;
+    const real = realpathNativeCleanSync(base);
+    if (!real || isUncOrDevicePath(real) || hasWindowsShortNameSegment(real)) return base;
+    if (hasRedlineSegment(real) || isSystemOrBlockedSubpath(`${real}/placeholder.txt`)) return base;
+    return real;
+  } catch {
+    return base;
+  }
+}
+
 export function collectAllowedConfigRoots() {
-  const baseRoots = [path.join(os.homedir(), '.gemini'), os.tmpdir()].filter(Boolean);
+  const baseRoots = [
+    path.join(os.homedir(), '.gemini'),
+    resolveTrustedGeminiSubdir('config'),
+    resolveTrustedGeminiSubdir('antigravity'),
+    resolveTrustedGeminiSubdir('antigravity-cli'),
+    os.tmpdir(),
+  ].filter(Boolean);
   const allRoots = [];
   const realRoots = [];
   const seenAll = new Set();
@@ -378,7 +405,7 @@ function resolveSafeConfigPathOverride(rawCandidate) {
 }
 
 export function resolveWallpaperConfigPath(opts = {}) {
-  const defaultPath = path.join(os.homedir(), '.gemini', 'config', WALLPAPER_CONFIG_FILENAME);
+  const defaultPath = path.join(resolveTrustedGeminiSubdir('config'), WALLPAPER_CONFIG_FILENAME);
   if (opts && typeof opts.configPath === 'string' && opts.configPath.trim()) {
     const trimmed = opts.configPath.trim();
     if (!CONTROL_CHAR_RE.test(trimmed) && !URL_SCHEME_RE.test(trimmed) && !isUncOrDevicePath(trimmed)) {
