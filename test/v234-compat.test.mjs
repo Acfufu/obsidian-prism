@@ -2433,3 +2433,105 @@ test('PR #17 Home Studio Quotas: fallback resilience, telemetry-off veto, no dou
     else globalThis.localStorage = prevStorage;
   }
 });
+
+test('Issue #372 (v2.39.0): missing activeLs.retrieveUserQuotaSummary returns nonTransport error, avoids OS rescan, and falls back to GetUserStatus quota', async () => {
+  // 1) In-renderer dispatcher guard when activeLs has getUserStatus/getCascadeTrajectory but lacks retrieveUserQuotaSummary
+  const futureReset = { seconds: '1795228894', nanos: 0 };
+  const ls239 = {
+    getUserStatus: async () => ({
+      userStatus: {
+        email: 'v239@example.com',
+        cascadeModelConfigData: {
+          clientModelConfigs: [
+            {
+              label: 'Gemini 4 Neon (XHigh)',
+              modelOrAlias: { choice: { case: 'model', value: 1535 } },
+              quotaInfo: { remainingFraction: 0.64, resetTime: futureReset },
+            },
+          ],
+        },
+      },
+    }),
+    getCascadeTrajectory: async () => ({ trajectory: { steps: [], generatorMetadata: [] } }),
+  };
+  const fiberRoot = {
+    child: {
+      memoizedProps: { value: ls239 },
+      child: null,
+      sibling: null,
+    },
+    sibling: null,
+  };
+  const domRoot = { '__reactContainer$v239': fiberRoot };
+  const sandbox = vm.createContext({
+    document: { getElementById: (id) => (id === 'root' ? domRoot : null), body: domRoot },
+    WeakRef: globalThis.WeakRef,
+    Promise,
+  });
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const quotaRes = await vm.runInContext(
+    buildRendererRpcExpression('RetrieveUserQuotaSummary', { forceRefresh: true }),
+    sandbox
+  );
+  assert.equal(quotaRes?.ok, false);
+  assert.equal(quotaRes?.error, 'renderer_quota_summary_unavailable');
+  assert.equal(quotaRes?.nonTransport, true);
+
+  // 2) AntigravityClient propagates non-transport error without redundant OS processes() rescan,
+  //    and MetricsStore.refreshQuota() falls back cleanly to GetUserStatus quota buckets
+  let processScans = 0;
+  const rpcCalls = [];
+  const client = new AntigravityClient({
+    paths: () => ({ log: '/nonexistent/ls.log', logCandidates: ['/nonexistent/ls.log'] }),
+    readLog: async () => 'Language server listening on http://127.0.0.1:11244\n',
+    processes: async () => {
+      processScans += 1;
+      return [{ ProcessId: 2390, CommandLine: 'language_server.exe --standalone --read_host_bridge_token_from_stdin', Ports: [11244] }];
+    },
+    rendererRpc: async (method) => {
+      rpcCalls.push(method);
+      if (method === 'Probe') return { available: true };
+      if (method === 'GetUserStatus') {
+        const raw = await ls239.getUserStatus();
+        return normalizeRendererUserStatus(raw);
+      }
+      if (method === 'RetrieveUserQuotaSummary') {
+        const r = await vm.runInContext(
+          buildRendererRpcExpression('RetrieveUserQuotaSummary', { forceRefresh: true }),
+          sandbox
+        );
+        if (!r || r.ok !== true) throw new Error(String(r?.error || 'renderer_ls_unavailable'));
+        return normalizeRendererQuotaSummary(r.data);
+      }
+      throw new Error(`Unexpected RPC: ${method}`);
+    },
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-v239-quota-'));
+  const store = new MetricsStore(client, { dataDir: tmpDir });
+  try {
+    await assert.rejects(
+      () => client.call('RetrieveUserQuotaSummary', { forceRefresh: true }),
+      /renderer_quota_summary_unavailable/
+    );
+    assert.equal(processScans, 1, 'Initial discovery scans processes once');
+    assert.deepEqual(rpcCalls, ['Probe', 'RetrieveUserQuotaSummary'], 'client.call must not retry or rescan on renderer_quota_summary_unavailable');
+
+    rpcCalls.length = 0;
+    await store.refreshQuota(true);
+    assert.equal(processScans, 1, 'refreshQuota fallback must NOT trigger an extra OS processes() rescan');
+    assert.deepEqual(rpcCalls, ['GetUserStatus', 'RetrieveUserQuotaSummary']);
+    assert.equal(store.quotaDegraded, true);
+    assert.equal(store.quotaStaleReason, 'renderer_quota_summary_unavailable');
+    assert.ok(Array.isArray(store.quota) && store.quota.length === 1);
+    assert.equal(store.quota[0].id, 'gemini');
+    assert.equal(store.quota[0].windows['5h'].available, true);
+    assert.equal(store.quota[0].windows['5h'].remaining, 0.64);
+  } finally {
+    store.dispose();
+    client.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -74,6 +74,7 @@
 | **[@xxTvTxx](https://github.com/xxTvTxx)**（Takutou） | [PR #361](https://github.com/RMvdesi/obsidian-prism/pull/361) | 实现 `/btw`（`ephemeralFork`）独立遥测前缀切片、工作区继承与防双倍计费、长会话 `packed` 传输解包与 `wsResolved` 缓存自愈。<br>*Added `/btw` (`ephemeralFork`) trajectory prefix slicing, workspace inheritance, zero double-billing, long-session `packed` RPC transport, and `wsResolved` disk-cache self-healing.* |
 | **[@CJstate](https://github.com/CJstate)** | [PR #363](https://github.com/RMvdesi/obsidian-prism/pull/363) | 修复遥测增量快路径对 JSON 往返 `quotaContext` 对象引用比对失效的问题。<br>*Fixed telemetry delta fast-path signature check against JSON round-tripped `quotaContext` object identity mismatch.* |
 | **[@StockRabbit](https://github.com/StockRabbit)** | [PR #364](https://github.com/RMvdesi/obsidian-prism/pull/364) | 允许 Windows 下经迁移的受信任 `~/.gemini/{config,antigravity,antigravity-cli}` NTFS Junction 安全通行，同时继续严格拦截任意未授权符号链接与系统敏感路径。<br>*Allowed migrated trusted Windows NTFS junctions under `~/.gemini/{config,antigravity,antigravity-cli}` across security & atomic FS helpers while continuing to reject arbitrary junctions and system targets.* |
+| **[@Spavvvv](https://github.com/Spavvvv)** | [PR #371](https://github.com/RMvdesi/obsidian-prism/pull/371) | 贡献桌面双宠非整数 DPI（125%/150%/175%）变换矩阵实时设备像素对齐（消除接缝纹），并修复悬空半途窗口失焦导致重力中断冻结的物理兜底（PR #371）。<br>*Contributed global fractional-DPI CTM device-pixel snapping across mascot canvas rendering (eliminating sub-pixel seams) and prevented mid-air window-blur freezes with airborne gravity recovery (PR #371).* |
 
 ---
 

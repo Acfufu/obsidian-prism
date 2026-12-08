@@ -14,7 +14,7 @@ import { QuotaForceRefreshGuard, quotaAccountHash, quotaContextKey, withoutQuota
 const SERVICE = '/exa.language_server_pb.LanguageServerService/';
 const MAX_PROXY_BYTES = 8 * 1024 * 1024;
 const PROXY_BYTES_EXACT_MARGIN = 512 * 1024;
-const NON_TRANSPORT_PROXY_ERR_RE = /超过采集上限|Invalid cascadeId|Unsupported renderer RPC|会话暂时没有可用统计|会话统计分页|后台已重新连接/i;
+const NON_TRANSPORT_PROXY_ERR_RE = /超过采集上限|Invalid cascadeId|Unsupported renderer RPC|renderer_quota_summary_unavailable|会话暂时没有可用统计|会话统计分页|后台已重新连接/i;
 
 function estimateJsonBytes(root, stopAt) {
   if (root === null || root === undefined) return 4;

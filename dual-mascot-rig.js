@@ -346,12 +346,16 @@
     return grid.map((r) => r.join(''));
   }
 
-  function drawLayerSet(ctx, oxGrid, oyGrid, pxSize, palette, layers, colorResolver = null) {
+  function drawLayerSet(ctx, oxGrid, oyGrid, pxSize, palette, layers, colorResolver = null, d = 0) {
     let lf = '';
+    const m = isFn(ctx?.getTransform) ? ctx.getTransform() : null, ax = !!(m && !m.b && !m.c && m.a && m.d), d0 = d > 0 && d % 1 ? d : 0;
+    const axis = (s, t) => (m ? (ax && (s % 1 || t % 1) ? s : 0) : d0);
+    const sx = axis(m?.a, m?.e), sy = axis(m?.d, m?.f), ex = ax ? m.e : 0, ey = ax ? m.f : 0;
+    const q = (v, s, e) => (s ? (round(v * s + e) - e) / s : v);
     for (const part of layers) {
       if (!part || !part.rows || !part.rows.length) continue;
       for (let ry = 0; ry < part.rows.length; ry++) {
-        const row = part.rows[ry], py = (oyGrid + part.oy + ry) * pxSize, gy = part.oy + ry;
+        const row = part.rows[ry], py = (oyGrid + part.oy + ry) * pxSize, gy = part.oy + ry, y0 = q(py, sy, ey), rh = sy ? q(py + pxSize, sy, ey) - y0 : pxSize;
         for (let rx = 0; rx < row.length; rx++) {
           const ch = row[rx];
           if (ch === '.' || ch === ' ') continue;
@@ -366,7 +370,7 @@
             r++;
           }
           if (color !== lf) ctx.fillStyle = lf = color;
-          ctx.fillRect((oxGrid + gx) * pxSize, py, pxSize * r, pxSize);
+          const x0 = q((oxGrid + gx) * pxSize, sx, ex); ctx.fillRect(x0, y0, sx ? q((oxGrid + gx + r) * pxSize, sx, ex) - x0 : pxSize * r, rh);
           rx += r - 1;
         }
       }
@@ -506,8 +510,7 @@
     ctx.clearRect(0, 0, cssW, cssH);
     ctx.imageSmoothingEnabled = false;
 
-    const mirror = !!options.mirror;
-    const tyPx = round(Number(options.tyPx || 0) / pxSize) * pxSize;
+    const mirror = !!options.mirror, rTy = round(Number(options.tyPx || 0) / pxSize) * pxSize, tyPx = dpr > 0 && dpr % 1 ? round(rTy * dpr) / dpr : rTy;
     const rotDeg = Number(options.rotDeg || 0);
     const clipBottomY = options.clipBottomY;
     const sqW =
@@ -550,27 +553,20 @@
       else { ctx.moveTo(0, 0); ctx.lineTo(cssW, 0); ctx.lineTo(cssW, clipBottomY); ctx.lineTo(0, clipBottomY); ctx.closePath(); }
       ctx.clip();
     }
-    if (groundedLayers.length) {
-      ctx.save();
-      if (mirror) { ctx.translate(anchorX, 0); ctx.scale(-1, 1); ctx.translate(-anchorX, 0); }
-      drawLayerSet(ctx, oxGrid, oyGrid, pxSize, palette, groundedLayers);
-      ctx.restore();
-    }
+    const flipX = (c) => { c.translate(anchorX, 0); c.scale(-1, 1); c.translate(-anchorX, 0); };
+    const res = options.colorResolver || null, draw = (c, ls, cr = res) => drawLayerSet(c, oxGrid, oyGrid, pxSize, palette, ls, cr, dpr);
+    if (groundedLayers.length) { ctx.save(); if (mirror) flipX(ctx); draw(ctx, groundedLayers, null); ctx.restore(); }
     const paintElastic = (c2) => {
       c2.save(); c2.translate(0, tyPx);
       if (mirror) {
         const flipSet = [], symSet = [];
         for (const l of elasticLayers) (SYM_LAYERS.has(l) ? symSet : flipSet).push(l);
-        c2.save(); c2.translate(anchorX, 0); c2.scale(-1, 1); c2.translate(-anchorX, 0);
-        drawLayerSet(c2, oxGrid, oyGrid, pxSize, palette, flipSet, options.colorResolver || null);
+        c2.save(); flipX(c2); draw(c2, flipSet);
         if (isFn(options.overlayPainter)) options.overlayPainter(c2, oxGrid, oyGrid, pxSize);
         c2.restore();
-        if (symSet.length) {
-          const placed = symSet.map((s) => ({ ...s, ox: 16 - (s.ox + max(1, ...s.rows.map((r) => r.length))) }));
-          drawLayerSet(c2, oxGrid, oyGrid, pxSize, palette, placed, options.colorResolver || null);
-        }
+        if (symSet.length) draw(c2, symSet.map((s) => ({ ...s, ox: 16 - (s.ox + max(1, ...s.rows.map((r) => r.length))) })));
       } else {
-        drawLayerSet(c2, oxGrid, oyGrid, pxSize, palette, elasticLayers, options.colorResolver || null);
+        draw(c2, elasticLayers);
         if (isFn(options.overlayPainter)) options.overlayPainter(c2, oxGrid, oyGrid, pxSize);
       }
       if (isFn(options.rimPainter)) options.rimPainter(c2, cssW, oxGrid, oyGrid, pxSize);
@@ -2570,6 +2566,7 @@
             startClip(a, 'write', twRem, { face: 'left', sym: 'note' });
           }
         }
+        if (!a.dragging && !a.ballisticActive && !a.leap && !a.stackedOn && a.y < -0.4) startEntityBallistic(a, 0, 0, { noSnap: true });
         let pose = resolvePoseFor(a, now);
         const st = seqStep(a);
 
@@ -2629,27 +2626,8 @@
         // 叠叠乐上层失衡：张钳/张爪
         if (a.stackedOn && pose === 'idle' && abs(a.balRot) > 1.5) pose = 'balance';
 
-        const sym =
-          inspectState
-            ? inspectState.sym || null
-            : a.sym && now < a.symUntil
-              ? a.sym
-              : dozing && pose === 'sleep'
-                ? dozeSymFor(a)
-                : pose === 'sleep' || pose === 'loaf'
-                  ? tickIdx % 8 < 4
-                    ? 'z1'
-                    : 'z2'
-                  : pose === 'angry'
-                    ? 'vein'
-                    : null;
-        const localTick = inspectState
-          ? inspectState.tick
-          : pose === 'write'
-            ? streamTier >= 3
-              ? tickIdx
-              : floor(tickIdx / 2)
-            : tickIdx;
+        const sym = inspectState ? inspectState.sym || null : a.sym && now < a.symUntil ? a.sym : dozing && pose === 'sleep' ? dozeSymFor(a) : pose === 'sleep' || pose === 'loaf' ? (tickIdx % 8 < 4 ? 'z1' : 'z2') : pose === 'angry' ? 'vein' : null;
+        const localTick = inspectState ? inspectState.tick : pose === 'write' ? (streamTier >= 3 ? tickIdx : floor(tickIdx / 2)) : tickIdx;
         const fx = updateIdleFx(a, pose, now);
         a.lastFx = fx;
         const hasRider = Boolean(findDirectRider(id));
@@ -2693,13 +2671,7 @@
           dir: a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
         });
 
-        if (
-          isChromaCat &&
-          !reducedMotion &&
-          (a.dragging || a.leap || a.y < -3 || (st?.lift) || (effectivePose === 'walk' && now < a.overrideUntil))
-        ) {
-          spawnChromaBurst(entCx(a), footYOf(a) - 6, 1, true);
-        }
+        if (isChromaCat && !reducedMotion && (a.dragging || a.leap || a.y < -3 || st?.lift || (effectivePose === 'walk' && now < a.overrideUntil))) spawnChromaBurst(entCx(a), footYOf(a) - 6, 1, true);
 
         const rulerOn = !!(inspectState?.ruler);
         const [bLv, bDir] = inspectState ? [0, 0] : evalRimQ(a);
@@ -2751,14 +2723,10 @@
                 if (hLv > 0) {
                   const p = RIM_PALS[hTone] || RIM_PALS.amber, o = hDark ? 0 : 2, lv = (hLv / 10) * (bLv > 0 ? 0.85 : 1);
                   const topY = (oyG - 2) * pxS, bodyH = 12 * pxS, midY = (oyG + 5) * pxS;
-                  if (hDir > 0) {
-                    const sideX = (oxG + 10.5) * pxS;
-                    paintG((oxG + 16.5) * pxS, midY, 7 * pxS, sideX, topY, cw - sideX, bodyH, p[o], 0.36 * lv, p[o + 1], 0.14 * lv, 0.48);
-                    paintG((oxG + 15.5) * pxS, midY, 4.5 * pxS, (oxG + 13.5) * pxS, topY, 3.5 * pxS, bodyH, p[o], 0.44 * lv);
-                  } else if (hDir < 0) {
-                    const sideW = (oxG + 5.5) * pxS;
-                    paintG((oxG - 0.5) * pxS, midY, 7 * pxS, 0, topY, sideW, bodyH, p[o], 0.36 * lv, p[o + 1], 0.14 * lv, 0.48);
-                    paintG((oxG + 0.5) * pxS, midY, 4.5 * pxS, (oxG - 1) * pxS, topY, 3.5 * pxS, bodyH, p[o], 0.44 * lv);
+                  if (hDir) {
+                    const pos = hDir > 0, rx1 = pos ? (oxG + 10.5) * pxS : 0;
+                    paintG((oxG + (pos ? 16.5 : -0.5)) * pxS, midY, 7 * pxS, rx1, topY, pos ? cw - rx1 : (oxG + 5.5) * pxS, bodyH, p[o], 0.36 * lv, p[o + 1], 0.14 * lv, 0.48);
+                    paintG((oxG + (pos ? 15.5 : 0.5)) * pxS, midY, 4.5 * pxS, (oxG + (pos ? 13.5 : -1)) * pxS, topY, 3.5 * pxS, bodyH, p[o], 0.44 * lv);
                   } else {
                     paintG((oxG + 8) * pxS, (oyG - 2.5) * pxS, 9.5 * pxS, (oxG - 0.5) * pxS, (oyG - 3.5) * pxS, 17 * pxS, 5 * pxS, p[o], 0.3 * lv, p[o + 1], 0.11 * lv, 0.55);
                     paintG((oxG - 0.5) * pxS, midY, 5 * pxS, (oxG - 0.5) * pxS, (oyG - 1) * pxS, 2.8 * pxS, 11 * pxS, p[o], 0.28 * lv);
@@ -3764,7 +3732,7 @@
     const faceToward = (from, to) => (!from || !to || to.x >= from.x ? 'right' : 'left');
 
     const isQS = (now = nowMs()) => dozing && !stageBusy() && !hasDozeTransition(now) && dAt > 0 && now - dAt >= qMs;
-    const isHbPaused = (now = nowMs()) => isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && (dozing || !inTrans())) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
+    const isHbPaused = (now = nowMs()) => isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
     const onHeartbeat = () => {
       if (disposed) return;
       const now = nowMs();

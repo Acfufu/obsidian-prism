@@ -409,6 +409,12 @@ test('ui-runtime isolates telemetryModule="off": injects CSS override against st
         guardStyle.textContent.includes('{display:inline-flex!important}'),
       'Guard CSS must have higher specificity than style.css:169 and restore external bars cleanly'
     );
+    assert.ok(
+      guardStyle.textContent.includes(
+        'html[data-ag-cs-style][data-ag-cs-telemetry="off"] :is(#ag-pulse-status-bar,[data-ag-pulse-bar="true"])[data-layout="blocked"]:not([data-ag-prism-fallback="1"]):not([hidden]):not([data-ag-prism-hidden="1"]):not([style*="display:none"]):not([style*="display: none"]){display:inline-flex!important}'
+      ),
+      'Guard CSS must include Rule 2 for [data-layout="blocked"] external bars so style.css:169 cannot deadlock rect=0x0'
+    );
     assert.equal(env.footer.getAttribute('role'), null, 'off mode must NOT run healBlockedExternalPulseBar role mutation');
     assert.equal(env.win.resizeEvents, 0, 'off mode must NOT dispatch synthetic resize events for external bar');
 
@@ -433,6 +439,87 @@ test('ui-runtime isolates telemetryModule="off": injects CSS override against st
     vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
     assert.equal(env.doc.getElementById('ag-prism-telemetry-ext-guard'), null, 'REMOVE_EXPRESSION must clean guard style');
     assert.equal(env.html.hasAttribute('data-ag-cs-telemetry'), false);
+  } finally {
+    try { sandbox.__agPrism?.destroy?.(); } catch {}
+    env.win.cleanupTimers();
+  }
+});
+
+test('Issue #368: telemetryModule="off" guard Rule 2 unblocks [data-layout="blocked"] external bars without mutating DOM or matching fallback/hidden nodes', () => {
+  const env = createIsolationDom();
+  env.extBar.setAttribute('data-layout', 'blocked');
+
+  const sandbox = {
+    ...env.win,
+    window: null,
+    globalThis: null,
+    document: env.doc,
+    navigator: env.win.navigator,
+    location: env.win.location,
+    console,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    WeakSet,
+    WeakMap,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    CSS: { supports: () => true },
+    setInterval: () => 0,
+    clearInterval: () => {},
+    performance: { now: () => Date.now() },
+    localStorage: env.win.localStorage,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+    requestAnimationFrame: env.win.requestAnimationFrame,
+    cancelAnimationFrame: env.win.cancelAnimationFrame,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const expr = cdp.buildInjectExpression({
+    ...cdp.DEFAULT_CONFIG,
+    telemetryModule: 'off',
+    language: 'zh-CN',
+    motionLevel: 'standard',
+  });
+  vm.runInNewContext(expr, sandbox);
+
+  try {
+    const guardStyle = env.doc.getElementById('ag-prism-telemetry-ext-guard');
+    assert.ok(guardStyle, '#ag-prism-telemetry-ext-guard must mount in off mode');
+    const cssText = guardStyle.textContent;
+    const rule1 = 'html[data-ag-cs-style][data-ag-cs-telemetry="off"] :is(#ag-pulse-status-bar,[data-ag-pulse-bar="true"]):not([data-ag-prism-fallback="1"]):not([hidden]):not([data-ag-prism-hidden="1"]):not([data-layout="blocked"]):not([style*="display:none"]):not([style*="display: none"]){display:inline-flex!important}';
+    const rule2 = 'html[data-ag-cs-style][data-ag-cs-telemetry="off"] :is(#ag-pulse-status-bar,[data-ag-pulse-bar="true"])[data-layout="blocked"]:not([data-ag-prism-fallback="1"]):not([hidden]):not([data-ag-prism-hidden="1"]):not([style*="display:none"]):not([style*="display: none"]){display:inline-flex!important}';
+    assert.ok(cssText.includes(rule1), 'Rule 1 must remain intact');
+    assert.ok(cssText.includes(rule2), 'Rule 2 must override style.css:169 for [data-layout="blocked"] external bars');
+
+    // Verify Rule 2 selector matches blocked external bars ONLY when not fallback/hidden/inline-display-none
+    const matchesRule2 = (el) => {
+      if (env.html.getAttribute('data-ag-cs-telemetry') !== 'off') return false;
+      if (el.id !== 'ag-pulse-status-bar' && el.getAttribute('data-ag-pulse-bar') !== 'true') return false;
+      if (el.getAttribute('data-layout') !== 'blocked') return false;
+      if (el.getAttribute('data-ag-prism-fallback') === '1') return false;
+      if (el.hasAttribute('hidden') || el.getAttribute('data-ag-prism-hidden') === '1') return false;
+      const inlineDisplay = el.style?.getPropertyValue?.('display') || el.style?.display || '';
+      if (inlineDisplay === 'none') return false;
+      return true;
+    };
+    assert.equal(matchesRule2(env.extBar), true, 'External blocked bar must match Rule 2 so rect=0x0 deadlock cannot occur');
+    const fallbackBlocked = env.mkEl('div', { id: 'ag-pulse-status-bar', attrs: { 'data-ag-prism-fallback': '1', 'data-layout': 'blocked' } });
+    assert.equal(matchesRule2(fallbackBlocked), false, 'Prism fallback bar must remain excluded from Rule 2');
+    const hiddenBlocked = env.mkEl('div', { id: 'ag-pulse-status-bar', attrs: { hidden: '', 'data-layout': 'blocked' } });
+    assert.equal(matchesRule2(hiddenBlocked), false, '[hidden] bar must remain excluded from Rule 2');
+    assert.equal(env.footer.getAttribute('role'), null, 'off mode must NOT run healBlockedExternalPulseBar');
+    assert.equal(env.win.resizeEvents, 0, 'off mode must NOT dispatch synthetic resize events');
   } finally {
     try { sandbox.__agPrism?.destroy?.(); } catch {}
     env.win.cleanupTimers();

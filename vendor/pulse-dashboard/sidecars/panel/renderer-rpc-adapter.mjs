@@ -678,6 +678,9 @@ const execWithLs = async (activeLs, retry = false) => {
     };
   }
   if (params.method === 'RetrieveUserQuotaSummary') {
+    if (typeof activeLs?.retrieveUserQuotaSummary !== 'function') {
+      return { ok: false, error: 'renderer_quota_summary_unavailable', nonTransport: true };
+    }
     const r = await activeLs.retrieveUserQuotaSummary(!retry && params.forceRefresh ? { forceRefresh: true } : {});
     const root = (r && r.response) || r || {};
     const groups = Array.isArray(root.groups) ? root.groups.map((g) => ({

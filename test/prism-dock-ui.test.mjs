@@ -4952,3 +4952,96 @@ test('Issue #349: language="auto" ignores host <html lang="en"> and honors data-
   // 3) Explicit non-auto config.language always wins
   assert.equal(bridges.resolveLang({ config: { language: 'en' } }, doc, sandbox), 'en');
 });
+
+test('Issue #366: dock-tab-ai-profiles defaults timeoutMs to 60000, falls back to 60000 on cleared/zero input, and preserves custom timeoutMs', async () => {
+  const { doc, sandbox } = loadDockScripts([
+    'dock-i18n-cjk.js', 'dock-i18n-latin.js', 'dock-i18n-v2-cjk.js', 'dock-i18n-v2-latin.js',
+    'dock-bridges.js', 'dock-store.js', 'dock-ui-kit.js', 'dock-tab-ai-profiles.js', 'dock-tab-ai.js',
+  ]);
+  const bridges = sandbox.__agPrismDockBridges;
+  const profMod = sandbox.__agPrismDockAiProfiles;
+  const state = { lang: 'en', config: { language: 'en' } };
+  const saveCalls = [];
+  let currentProfiles = [
+    {
+      id: 'p-custom',
+      name: 'Custom Timeout Profile',
+      protocol: 'openai-compat',
+      baseUrl: 'https://custom.example.com/v1',
+      hasApiKey: true,
+      apiKey: 'sk-...9999',
+      defaultModel: 'gpt-5',
+      timeoutMs: 25000,
+      useProxy: true,
+      enabled: true,
+    },
+  ];
+  const ctx = {
+    doc,
+    win: sandbox,
+    lang: 'en',
+    uiKit: sandbox.__agPrismDockUiKit,
+    bridges,
+    el: bridges.createEl(doc),
+    t: bridges.createTranslator(state, { doc, win: sandbox }),
+    state,
+    toast: () => {},
+    showHumanError: () => {},
+    callDock: async (action, payload) => {
+      if (action === 'llm-validate-and-save') {
+        saveCalls.push(payload);
+        const saved = { ...payload.profile, id: payload.profile.id || 'p-new', hasApiKey: true, enabled: true };
+        return { ok: true, profile: saved, state: { profiles: [saved], bindings: {} } };
+      }
+      return { ok: true };
+    },
+  };
+
+  // 1) New profile defaults to 60000 and falls back to 60000 when cleared/invalid
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  profMod.renderProfilesGroup(host, ctx, { profiles: currentProfiles, bindings: {} });
+
+  host.querySelector('[data-dock-action="llm-add-profile"]').click();
+  let ed = host.querySelector('[data-testid="prism-ai-profile-editor"]');
+  let tInp = ed.querySelector('[data-dock-field="timeoutMs"]');
+  assert.equal(tInp.value, '60000', 'New profile draft must default timeoutMs to 60000');
+
+  ed.querySelector('[data-dock-field="name"]').value = 'New Profile';
+  ed.querySelector('[data-dock-field="baseUrl"]').value = 'https://new.example.com/v1';
+  ed.querySelector('[data-dock-field="apiKey"]').value = 'sk-new-123456';
+  tInp.value = '';
+  tInp.dispatchEvent({ type: 'input', target: tInp });
+  ed.querySelector('[data-dock-action="llm-validate-and-save"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(saveCalls.length, 1);
+  assert.equal(saveCalls[0].profile.timeoutMs, 60000, 'Cleared timeoutMs must fall back to 60000');
+  assert.equal(saveCalls[0].timeoutMs, 60000);
+
+  // 2) Existing profile with custom timeoutMs=25000 preserves 25000, and falls back to 60000 only if cleared/zero
+  profMod.renderProfilesGroup(host, ctx, { profiles: currentProfiles, bindings: {} }, { forceDispose: true });
+  host.querySelector('[data-dock-action="llm-edit-profile"][data-profile-id="p-custom"]').click();
+  ed = host.querySelector('[data-testid="prism-ai-profile-editor"]');
+  tInp = ed.querySelector('[data-dock-field="timeoutMs"]');
+  assert.equal(tInp.value, '25000', 'Existing custom timeoutMs=25000 must be preserved unchanged');
+
+  ed.querySelector('[data-dock-action="llm-validate-and-save"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(saveCalls.length, 2);
+  assert.equal(saveCalls[1].profile.timeoutMs, 25000);
+  assert.equal(saveCalls[1].timeoutMs, 25000);
+
+  // Zero/invalid input on custom profile marks dirty and falls back to 60000
+  host.querySelector('[data-dock-action="llm-edit-profile"][data-profile-id="p-custom"]').click();
+  ed = host.querySelector('[data-testid="prism-ai-profile-editor"]');
+  tInp = ed.querySelector('[data-dock-field="timeoutMs"]');
+  tInp.value = '0';
+  tInp.dispatchEvent({ type: 'input', target: tInp });
+  assert.equal(ed.querySelector('[data-testid="prism-ai-unsaved-badge"]').hidden, false, 'Clearing custom 25000 -> fallback 60000 must mark editor dirty');
+  ed.querySelector('[data-dock-action="llm-validate-and-save"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(saveCalls.length, 3);
+  assert.equal(saveCalls[2].profile.timeoutMs, 60000);
+  if (typeof host.__agAiEditorDispose === 'function') host.__agAiEditorDispose();
+});

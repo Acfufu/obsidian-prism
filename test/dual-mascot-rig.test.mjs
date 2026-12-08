@@ -4303,3 +4303,156 @@ test('Issue #283: composer="off" unseals .surface-composer-card stacking context
     for (const id of timers) clearTimeout(id);
   }
 });
+
+test('global fractional-DPI CTM snapping keeps all mascot canvas paths seam-free across scales and transforms', () => {
+  const mkTransformCtx = (initial) => {
+    let cur = { ...initial };
+    const stack = [];
+    const ops = [];
+    const ctx = {
+      fillStyle: '',
+      imageSmoothingEnabled: true,
+      getTransform() { return { ...cur }; },
+      setTransform(a, b, c, d, e, f) { cur = { a, b, c, d, e, f }; },
+      translate(tx, ty) { cur = { ...cur, e: cur.e + cur.a * tx + cur.c * ty, f: cur.f + cur.b * tx + cur.d * ty }; },
+      scale(sx, sy) { cur = { ...cur, a: cur.a * sx, b: cur.b * sx, c: cur.c * sy, d: cur.d * sy }; },
+      rotate(rad) {
+        const cs = Math.cos(rad), sn = Math.sin(rad);
+        cur = { ...cur, a: cur.a * cs + cur.c * sn, b: cur.b * cs + cur.d * sn, c: cur.a * -sn + cur.c * cs, d: cur.b * -sn + cur.d * cs };
+      },
+      save() { stack.push({ ...cur }); },
+      restore() { if (stack.length) cur = stack.pop(); },
+      clearRect() {}, beginPath() {}, rect() {}, clip() {}, drawImage() {},
+      fillRect(x, y, w, h) { ops.push({ x, y, w, h, fill: this.fillStyle, m: { ...cur } }); },
+    };
+    return { ctx, ops };
+  };
+
+  const assertDeviceSnapped = (ops, label) => {
+    assert.ok(ops.length > 0, `${label}: expected fillRect calls`);
+    for (const o of ops) {
+      for (const [lx, ly] of [[o.x, o.y], [o.x + o.w, o.y + o.h]]) {
+        const dx = o.m.a * lx + o.m.c * ly + o.m.e;
+        const dy = o.m.b * lx + o.m.d * ly + o.m.f;
+        assert.ok(Math.abs(dx - Math.round(dx)) < 1e-9, `${label}: non-integer device X ${dx}`);
+        assert.ok(Math.abs(dy - Math.round(dy)) < 1e-9, `${label}: non-integer device Y ${dy}`);
+      }
+    }
+  };
+
+  // 1) drawLayerSet + mascotArt.drawMainActor + mascotArt.drawMiniCrab across fractional DPIs, mirror & fractional translate
+  const clawdLayers = rig.buildClipLayers('clawd', 'idle', 0);
+  for (const dpr of [1.25, 1.5, 1.75]) {
+    const { ctx, ops } = mkTransformCtx({ a: dpr, b: 0, c: 0, d: dpr, e: 0, f: -3.75 });
+    rig.drawLayerSet(ctx, 8, 17, 3, rig.PALETTES.clawd, clawdLayers);
+    assertDeviceSnapped(ops, `drawLayerSet@${dpr}`);
+
+    const bodyRects = ops.filter((o) => o.fill === '#d97757');
+    const devYRows = [...new Set(bodyRects.map((o) => Math.round(o.m.d * o.y + o.m.f)))].sort((a, b) => a - b);
+    for (let i = 0; i < devYRows.length - 1; i++) {
+      const rowOp = bodyRects.find((o) => Math.round(o.m.d * o.y + o.m.f) === devYRows[i]);
+      const rowEnd = Math.round(rowOp.m.d * (rowOp.y + rowOp.h) + rowOp.m.f);
+      assert.equal(rowEnd, devYRows[i + 1], `Contiguous device rows at dpr=${dpr}`);
+    }
+
+    const mir = mkTransformCtx({ a: -dpr, b: 0, c: 0, d: dpr, e: 120, f: 0 });
+    rig.drawLayerSet(mir.ctx, 8, 17, 3, rig.PALETTES.clawd, clawdLayers);
+    assertDeviceSnapped(mir.ops, `mirror@${dpr}`);
+
+    const artMain = mkTransformCtx({ a: dpr, b: 0, c: 0, d: dpr, e: 0, f: 0 });
+    rig.mascotArt.drawMainActor(artMain.ctx, 'whale', 'idle', 0, 10, 20, 4, { noShadow: true });
+    assertDeviceSnapped(artMain.ops, `mascotArt.drawMainActor@${dpr}`);
+
+    const artMini = mkTransformCtx({ a: dpr, b: 0, c: 0, d: dpr, e: 0, f: 0 });
+    rig.mascotArt.drawMiniCrab(artMini.ctx, 'cowboy', 'idle', 5, 7, 2);
+    assertDeviceSnapped(artMini.ops, `mascotArt.drawMiniCrab@${dpr}`);
+  }
+
+  // 2) renderPixelLayers with mirror + fractional tyPx at 1.25x
+  const rpl = mkTransformCtx({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  rig.renderPixelLayers({ width: 120, height: 105, getContext: () => rpl.ctx }, 1.25, 8, 17, 3, rig.PALETTES.dragon, rig.buildClipLayers('dragon', 'idle', 0), {
+    mirror: true, tyPx: -3,
+  });
+  assertDeviceSnapped(rpl.ops, 'renderPixelLayers@1.25');
+
+  // 3) Integer 2x and non-axis-aligned rotation keep exact unquantized coords
+  const intCtx = mkTransformCtx({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 });
+  rig.drawLayerSet(intCtx.ctx, 8, 17, 3, rig.PALETTES.clawd, clawdLayers);
+  assert.ok(intCtx.ops.every((o) => Number.isInteger(o.x) && Number.isInteger(o.y) && o.h === 3));
+
+  const rotCtx = mkTransformCtx({ a: 1.1, b: 0.4, c: -0.4, d: 1.1, e: 0, f: 0 });
+  rig.drawLayerSet(rotCtx.ctx, 8, 17, 3, rig.PALETTES.clawd, clawdLayers);
+  assert.ok(rotCtx.ops.every((o) => o.h === 3), 'Rotated CTM must skip axis-aligned snapping');
+});
+
+test('window blur during mid-air flight keeps transition active until grounded at y=0', async () => {
+  const htmlAttrs = new Map();
+  const mockHtml = {
+    setAttribute(k, v) { htmlAttrs.set(k, String(v)); },
+    getAttribute(k) { return htmlAttrs.get(k) ?? null; },
+    hasAttribute(k) { return htmlAttrs.has(k); },
+    removeAttribute(k) { htmlAttrs.delete(k); },
+  };
+  const mockWin = { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} };
+  const makeNode = (tag) => {
+    const listeners = new Map(), attrs = new Map(), children = [];
+    return {
+      tagName: tag.toUpperCase(),
+      ownerDocument: null,
+      clientWidth: 720,
+      width: 96,
+      height: 84,
+      className: '',
+      dataset: {},
+      style: {},
+      children,
+      get firstChild() { return children[0] || null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { children.push(c); return c; },
+      removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); return c; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 720, bottom: 84, width: 720, height: 84 }),
+      addEventListener(t, f) { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(f); },
+      removeEventListener(t, f) { listeners.get(t)?.delete(f); },
+      dispatch(t, ev = {}) { for (const fn of [...(listeners.get(t) || [])]) fn({ type: t, button: 0, preventDefault() {}, stopPropagation() {}, ...ev }); },
+      getContext: (k) => k === '2d' ? { save() {}, restore() {}, setTransform() {}, clearRect() {}, beginPath() {}, rect() {}, clip() {}, translate() {}, scale() {}, rotate() {}, fillRect() {}, drawImage() {} } : null,
+    };
+  };
+  const doc = {
+    hidden: false,
+    documentElement: mockHtml,
+    defaultView: mockWin,
+    createElement(tag) { const n = makeNode(tag); n.ownerDocument = doc; return n; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const hostEl = doc.createElement('div');
+  const stage = rig.mountDualMascotStage(hostEl, { mascot: 'quad', miniPileEnabled: false, reducedMotion: false });
+  try {
+    const whaleEl = hostEl.children.find((n) => n.getAttribute('data-mascot-id') === 'whale');
+    assert.ok(whaleEl, 'Whale actor must mount in quad mode');
+    whaleEl.dispatch('pointerdown', { clientX: 480, clientY: 70 });
+    whaleEl.dispatch('pointermove', { clientX: 480, clientY: 15, buttons: 1 });
+    whaleEl.dispatch('pointerup', { clientX: 480, clientY: 15 });
+    const midAir = stage.getLayoutSnapshot().actors.find((a) => a.id === 'whale');
+    assert.ok(midAir.footY < -10, `Expected whale airborne after release, got footY=${midAir.footY}`);
+
+    // Apply window blur while airborne; gravity loop must finish landing whale to footY === 0
+    mockHtml.setAttribute('data-ag-cs-win-blur', '1');
+    const deadline = Date.now() + 1800;
+    let landed = false;
+    while (Date.now() < deadline) {
+      const snap = stage.getLayoutSnapshot();
+      const wNow = snap.actors.find((a) => a.id === 'whale');
+      if (wNow.footY === 0 && snap.perf.timerPaused) {
+        landed = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(landed, true, 'Airborne mascot must land to y=0 before win-blur pauses heartbeat');
+  } finally {
+    stage.dispose();
+  }
+});
