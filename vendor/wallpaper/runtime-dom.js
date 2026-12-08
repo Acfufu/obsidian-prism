@@ -370,7 +370,7 @@
       rt.procEngine.attach(bgCanvas, eco ? null : rt.fxCanvasEl); syncProceduralState(true);
       if (bgCanvas && rt.mediaTag === 'CANVAS') {
         rt.curator.sampleSourceDna(null); applyCssVars();
-        if (!doc.documentElement?.classList?.contains?.('no-transitions')) rt.curator.broadcastCuratorSync();
+        if (!doc.documentElement?.classList?.contains?.('ag-th-sw') && !doc.documentElement?.classList?.contains?.('no-transitions')) rt.curator.broadcastCuratorSync();
       }
     }
     function activateBuiltinFallback(reasonCode) {

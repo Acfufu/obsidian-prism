@@ -641,7 +641,8 @@ html[data-ag-cs-style]{
 &:is([data-ag-cs-palette="warm"],[data-ag-cs-palette="host"],[data-ag-cs-light-preset="alabaster"],[data-ag-cs-accent="cobalt"],[data-ag-cs-accent="iris"],[data-ag-cs-accent="amber"],[data-ag-cs-accent="mono"]) [data-ag-cs-sonar="1"]::after{animation-name:ag-sp-t}
 }}
 html[data-ag-cs-style] [data-ag-cs-rz="1"]{transition:none !important;}
-html.no-transitions :is(div,span,p,a,button,svg,path,circle,section,article,aside,header,footer,main,nav,ul,ol,li,pre,code,input,textarea,select,label,img,canvas,table,tr,td,th,kbd),html[data-ag-cs-style]:not(#_) :is(.no-transitions,.no-transitions :is(div,span,p,a,button,svg,path,circle,section,article,aside,header,footer,main,nav,ul,ol,li,pre,code,input,textarea,select,label,img,canvas,table,tr,td,th,kbd)){transition:none!important;animation:none!important}
+html.ag-th-sw:not(#_):not(#_) :is(div,span,p,a,button,svg,section,article,main,aside,header,footer,nav,ul,ol,li,pre,code,input,textarea,canvas){transition:none!important;view-transition-name:none!important}
+html[data-ag-cs-style]:not(#_) :is(.no-transitions,.no-transitions :is(div,span,p,a,button,svg,path,circle,section,article,aside,header,footer,main,nav,ul,ol,li,pre,code,input,textarea,select,label,img,canvas,table,tr,td,th,kbd)){transition:none!important;animation:none!important}
 :root::highlight(ag-stream-f0){color:var(--ag-stream-f0)}
 :root::highlight(ag-stream-f1){color:var(--ag-stream-f1)}
 :root::highlight(ag-stream-f2){color:var(--ag-stream-f2)}

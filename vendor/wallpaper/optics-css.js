@@ -108,7 +108,7 @@
   const wpNoPeek = (htmlPreds = '') => `${WP_LIVE}${htmlPreds}`;
 
   const GLASS_BLUR = 'blur(var(--ag-wp-glass-blur,14px)) saturate(var(--ag-wp-glass-sat,108%))';
-  const NO_TR_10 = `html${'.no-transitions'.repeat(10)}`;
+  const NO_TR_10 = 'html:is(.no-transitions,.ag-th-sw):not(#_):not(#_)';
   const G_RGB = 'var(--ag-wp-glass-rgb,22,26,36)';
   const G_BD = 'var(--ag-wp-glass-border,#ffffff17)';
   const G_RIM = 'var(--ag-wp-glass-rim,#ffffff1a)';
@@ -151,7 +151,7 @@
 
     // Root wallpaper canvas & media stage (unified obsidian dark cinema stage)
     '#ag-prism-wallpaper-root{position:fixed;inset:0;z-index:-1;background:var(--body-background,var(--background,#0B0B0E));pointer-events:none;overflow:hidden;contain:strict;opacity:0;visibility:hidden;transition:opacity .24s;' +
-      `& .ag-prism-wp-stage{position:absolute;inset:calc(-1 * var(--ag-prism-wp-blur-pad,0px));width:calc(100% + 2 * var(--ag-prism-wp-blur-pad,0px));height:calc(100% + 2 * var(--ag-prism-wp-blur-pad,0px));z-index:0;transform:translate3d(0,0,0);will-change:transform;transition:transform .26s ${EASE_SM};pointer-events:none}` +
+      `& .ag-prism-wp-stage{position:absolute;inset:calc(-1*var(--ag-prism-wp-blur-pad,0px));width:calc(100% + 2*var(--ag-prism-wp-blur-pad,0px));height:calc(100% + 2*var(--ag-prism-wp-blur-pad,0px));z-index:0;transform:translate3d(0,0,0);will-change:transform;transition:transform .26s ${EASE_SM};pointer-events:none}` +
       `& .ag-prism-wp-media{position:absolute;inset:0;width:100%;height:100%;object-fit:var(--ag-prism-wp-fit,cover);object-position:var(--ag-prism-wp-obj-pos,center);opacity:var(--ag-prism-wp-media-opacity,var(--ag-prism-wp-opacity,1));filter:var(--ag-prism-wp-filter,blur(4px));transform:translateZ(0);pointer-events:none;user-select:none;display:block;transition:opacity .35s ${EASE_SM},filter .35s ${EASE_SM},object-position .35s ${EASE_SM}}` +
       '& .ag-prism-wp-fx{position:absolute;inset:0;width:100%;height:100%;z-index:0;opacity:var(--ag-prism-wp-media-opacity,1);pointer-events:none;display:block;transition:opacity .35s}' +
       `& .ag-prism-wp-dim{position:absolute;inset:0;z-index:1;pointer-events:none;background:rgba(var(--ag-wp-glass-rgb,var(--ag-prism-wp-scrim-rgb,18,20,28)),var(--ag-wp-dim-alpha,var(--ag-prism-wp-dim,0.12)));transition:opacity .35s ${EASE_SM},background-color .35s ${EASE_SM}}` +
@@ -174,7 +174,7 @@
     `${WP_D4}:not([data-ag-prism-wp-stage]) [data-ag-cs-conv-seat="1"]{background-color:color-mix(in srgb,var(--background,#0B0B0E) var(--ag-prism-wp-conv-scrim,52%),transparent) !important;}`,
 
     // Nested .bg-sidebar / header / pane-titlebar-toolbar deduplication & Home sheet showcase
-    `${WP_D2}{& :is(aside,.agy-shell div.bg-sidebar:not(.shrink-0),.agy-shell aside.bg-sidebar){background:rgba(${G_RGB},var(--ag-wp-glass-side-a,.54))!important}&[data-ag-prism-wp-scene="home"] :is([data-ag-cs-home-sheet="1"],.agy-home){background:radial-gradient(54% 46% at 50% 48%,rgba(${G_RGB},.26) 0,rgba(${G_RGB},.08) 58%,#0000)!important;transition:opacity .42s ${EASE_OUT},background-color .42s ${EASE_OUT}}& [data-testid="changed-files-card"]{border-color:${G_BD}!important}}`,
+    `${WP_D2}{& :is(aside,.agy-shell div.bg-sidebar:not(.shrink-0,.surface-opaque),.agy-shell aside.bg-sidebar){background:rgba(${G_RGB},var(--ag-wp-glass-side-a,.54))!important}&[data-ag-prism-wp-scene="home"] :is([data-ag-cs-home-sheet="1"],.agy-home){background:radial-gradient(54% 46% at 50% 48%,rgba(${G_RGB},.26) 0,rgba(${G_RGB},.08) 58%,#0000)!important;transition:opacity .42s ${EASE_OUT},background-color .42s ${EASE_OUT}}& [data-testid="changed-files-card"]{border-color:${G_BD}!important}}`,
     `${WP_2} :is([data-testid="plugin-theme-home-wallpaper"],.ag-cs-ripple-host){display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}`,
     `${WP_2}{& [data-testid="sidebar-split"]>div:first-child:not(.bg-sidebar),& .agy-shell :is(aside,.bg-sidebar) :is(aside,.bg-sidebar):not([data-testid="title-menu-bar"]),&[data-ag-prism-wp-scene="home"] [data-ag-cs-home-sheet="1"] .agy-home{background:transparent!important}& [data-testid="conversation-view"]::before{display:none !important;background:transparent !important;}& :is(.surface-composer-card,.ag-cs-home-panel,[data-ag-cs-overview-shell="1"]){border-radius:14px!important}& :is(.surface-composer-card,[data-testid="user-message-bubble"],.agy-user-bubble){transition:background-color .32s,border-color .26s,box-shadow .32s!important}& :is(.agy-sidebar-row,[data-testid="conversation-row-history"]):is(:hover,:focus-within) .truncate{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 76px),transparent calc(100% - 8px))!important;mask-image:linear-gradient(to right,#000 calc(100% - 76px),transparent calc(100% - 8px))!important}}`,
 
@@ -196,13 +196,13 @@
     `${WP_3} :is(.agy-sidebar-row,[data-testid="conversation-row-history"]) .agy-row-actions::before,${WP_3} .agy-sidebar-row .agy-row-shortcut-badge::before{background:none !important;content:none !important;display:none !important;-webkit-mask-image:none !important;mask-image:none !important;}`,
 
     // Scrollbars & Settings range sliders
-    `${WP_7}{& [data-testid="overlay-scrollbar"]{background:transparent!important}& :is([data-testid="overlay-scrollbar-thumb"],[data-testid="vertical-scrollbar-thumb"],[data-testid="horizontal-scrollbar-thumb"]){background:var(--ag-prism-wp-divider,#ffffff29)!important}& :is([data-testid="overlay-scrollbar"]:hover [data-testid="overlay-scrollbar-thumb"],[data-testid="overlay-scrollbar"][data-expanded="true"] [data-testid="overlay-scrollbar-thumb"],[data-testid="vertical-scrollbar-thumb"]:hover,[data-testid="horizontal-scrollbar-thumb"]:hover){background:var(--ag-prism-wp-border-strong,#ffffff42)!important}}`,
-    `${WP_1}{& ::-webkit-scrollbar-track{background:transparent!important}& ::-webkit-scrollbar-thumb{background:var(--ag-prism-wp-divider,#ffffff29)!important}& ::-webkit-scrollbar-thumb:hover{background:var(--ag-prism-wp-border-strong,#ffffff42)!important}}`,
-    '.ag-prism-wp-sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px 18px;padding-top:2px;width:100%;}',
-    '.ag-prism-wp-slider-item{display:flex;flex-direction:column;gap:5px;min-width:0;}',
-    '.ag-prism-wp-slider-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted-foreground);}',
-    '.ag-prism-wp-slider-val{font-family:var(--ag-cs-mono-stack,ui-monospace,monospace);font-size:11px;font-variant-numeric:tabular-nums;color:var(--foreground);font-weight:500;padding:1px 6px;border-radius:5px;background:var(--ag-cs-pill-bg,rgba(128,128,128,0.10));border:1px solid var(--ag-cs-border-1,rgba(128,128,128,0.18));}',
-    '.ag-prism-wp-range{width:100%;margin:0;accent-color:var(--primary,#669DF6);cursor:pointer;height:18px;}',
+    `${WP_7}{& [data-testid="overlay-scrollbar"]{background:#0000!important}& :is([data-testid="overlay-scrollbar-thumb"],[data-testid="vertical-scrollbar-thumb"],[data-testid="horizontal-scrollbar-thumb"]){background:var(--ag-prism-wp-divider,#ffffff29)!important}& :is([data-testid="overlay-scrollbar"]:hover [data-testid="overlay-scrollbar-thumb"],[data-testid="overlay-scrollbar"][data-expanded="true"] [data-testid="overlay-scrollbar-thumb"],[data-testid="vertical-scrollbar-thumb"]:hover,[data-testid="horizontal-scrollbar-thumb"]:hover){background:var(--ag-prism-wp-border-strong,#ffffff42)!important}}`,
+    `${WP_1}{& ::-webkit-scrollbar-track{background:#0000!important}& ::-webkit-scrollbar-thumb{background:var(--ag-prism-wp-divider,#ffffff29)!important}& ::-webkit-scrollbar-thumb:hover{background:var(--ag-prism-wp-border-strong,#ffffff42)!important}}`,
+    '.ag-prism-wp-sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px 18px;padding-top:2px;width:100%}',
+    '.ag-prism-wp-slider-item{display:flex;flex-direction:column;gap:5px;min-width:0}',
+    '.ag-prism-wp-slider-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted-foreground)}',
+    '.ag-prism-wp-slider-val{font-family:var(--ag-cs-mono-stack,ui-monospace,monospace);font-size:11px;font-variant-numeric:tabular-nums;color:var(--foreground);font-weight:500;padding:1px 6px;border-radius:5px;background:var(--ag-cs-pill-bg,#8080801a);border:1px solid var(--ag-cs-border-1,#8080802e)}',
+    '.ag-prism-wp-range{width:100%;margin:0;accent-color:var(--primary,#669DF6);cursor:pointer;height:18px}',
   ];
 
   const STAGE_RULES = Array.isArray(stagesMod && stagesMod.STAGE_CSS_RULES) ? stagesMod.STAGE_CSS_RULES : [];

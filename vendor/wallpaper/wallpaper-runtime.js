@@ -68,7 +68,7 @@
     const alive = () => !rt.destroyed && rt.state.enabled;
     const clearT = (k) => { if (rt[k]) { try { clearTimeout(rt[k]); } catch {} rt[k] = null; } };
     const clearPostIdle = () => { if (!rt.postTransitionIdleId) return; const id = rt.postTransitionIdleId; rt.postTransitionIdleId = 0; try { (win.cancelIdleCallback || (typeof cancelIdleCallback === 'function' ? cancelIdleCallback : null))?.(id); } catch {} };
-    const isInThemeTransition = () => Boolean(doc.documentElement?.classList?.contains?.('no-transitions'));
+    const isInThemeTransition = () => Boolean(doc.documentElement?.classList?.contains?.('ag-th-sw') || doc.documentElement?.classList?.contains?.('no-transitions'));
     function schedulePostTransitionSync(delayMs = 400) {
       if (!alive()) return;
       clearPostIdle(); clearT('postTransitionTimer');

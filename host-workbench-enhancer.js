@@ -507,7 +507,7 @@
     };
 
     function syncSidecarThemeBridge(forceSample = false) {
-      if (isDead() || !doc || doc.documentElement?.classList?.contains?.('no-transitions')) return;
+      if (isDead() || !doc || doc.documentElement?.classList?.contains?.('ag-th-sw') || doc.documentElement?.classList?.contains?.('no-transitions')) return;
       const iframes = querySidecarIframes();
       if (!iframes.length) { if (forceSample) sampleRootTheme(true); return; }
       pruneUnsubs(iframeUnsubscribers, false, boundIframes);
@@ -560,7 +560,7 @@
     function onThemeChange(force = true) {
       if (isDead()) return;
       deferredThemeTimer = cTO(deferredThemeTimer);
-      if (doc?.documentElement?.classList?.contains?.('no-transitions')) {
+      if (doc?.documentElement?.classList?.contains?.('ag-th-sw') || doc?.documentElement?.classList?.contains?.('no-transitions')) {
         deferredThemeTimer = setTimeout(() => {
           deferredThemeTimer = 0;
           if (!isDead()) (win?.requestIdleCallback ? win.requestIdleCallback(() => flushThemeChangeNow(force), { timeout: 240 }) : flushThemeChangeNow(force));

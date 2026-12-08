@@ -490,9 +490,10 @@ test('5. Wave O: ui-runtime locks dark stage on wallpaper without mutating theme
   ctl2.dom('dark', h2);
   ctl2.mount();
   W2.__agPrismToggleTheme('toggle');
-  assert.equal(h2.classList.contains('no-transitions'), true);
+  assert.equal(h2.classList.contains('ag-th-sw'), true);
+  assert.equal(h2.classList.contains('no-transitions'), false, '主题切换不得复用宿主 no-transitions 以免重播 animate-fade-in');
   doc2.querySelector('[data-testid="ag-prism-wp-restore-btn"]').click();
-  assert.equal(h2.classList.contains('no-transitions'), false, '过渡中撤销恢复必须立即清理 no-transitions');
+  assert.equal(h2.classList.contains('ag-th-sw'), false, '过渡中撤销恢复必须立即清理 ag-th-sw');
   rejectStalePause?.();
   await Promise.resolve();
   assert.equal(h2.getAttribute('data-ag-prism-wallpaper'), 'on', '迟到的 wpSave(false) 响应不得撤销已恢复的壁纸');
@@ -559,4 +560,67 @@ test('titlebar theme-toggle and prism-dock trigger buttons declare app-region no
     assert.equal(/[^\x00-\x7f]/.test(css), false, `${label} must remain 100% ASCII`);
     assert.equal(/:has\s*\(/i.test(css), false, `${label} must contain 0 :has()`);
   }
+});
+
+test('theme switch uses isolated ag-th-sw class, updates DOM before sync, and animates percentage clip-path for HiDPI accuracy', async () => {
+  const { createThemeToggleController } = require('../src/runtime/theme-toggle.js');
+  const styleCss = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
+
+  // 1) style.css isolates html.ag-th-sw (transition + view-transition-name only, NO animation:none)
+  const swRule = styleCss.match(/html\.ag-th-sw:not\(#_\):not\(#_\)[^\{]*\{[^}]+\}/);
+  assert.ok(swRule, 'style.css must define high-specificity html.ag-th-sw rule');
+  assert.ok(swRule[0].includes('transition:none!important'), 'theme-switch rule must suppress transitions');
+  assert.ok(swRule[0].includes('view-transition-name:none!important'), 'theme-switch rule must flatten descendant view-transition-name');
+  assert.equal(/animation\s*:\s*none/i.test(swRule[0]), false, 'theme-switch rule must NOT set animation:none (prevents host animate-fade-in replay)');
+
+  // 2) Runtime controller: dom() runs before sO(nv), never adds host no-transitions, and uses % clipPath
+  const doc = createSettingsMiniDom().doc;
+  doc.body.className = 'theme-dark';
+  const h = doc.documentElement;
+  const toolbar = doc.createElement('div');
+  toolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+  doc.body.appendChild(toolbar);
+
+  const animCalls = [];
+  h.animate = (kfs, opts) => { animCalls.push({ kfs, opts }); return {}; };
+  let finishVt;
+  doc.startViewTransition = (cb) => {
+    cb();
+    return { ready: Promise.resolve(), finished: new Promise((res) => { finishVt = res; }) };
+  };
+
+  let bodyLightDuringSync = null;
+  const cfg = { themeOverride: 'dark', language: 'en', performanceMode: 'balanced' };
+  const W = { innerWidth: 1440, innerHeight: 900, matchMedia: () => ({ matches: true }), dispatchEvent() {} };
+  const ctl = createThemeToggleController({
+    W, D: doc, gC: () => cfg,
+    sO: (v) => {
+      cfg.themeOverride = v;
+      bodyLightDuringSync = doc.body.classList.contains('theme-light');
+    },
+    gL: () => 'en', isD: () => false, mR: () => false,
+    aR: () => { ctl.dom(cfg.themeOverride || 'auto', h); ctl.syncBtn(); },
+    eO: (v) => { cfg.themeOverride = v; }, oT: () => {}, gM: (fn) => fn(),
+    sA: (el, k, v) => { if (el.getAttribute(k) !== String(v)) el.setAttribute(k, String(v)); },
+  });
+  ctl.mount();
+  const btn = doc.querySelector('#ag-prism-theme-toggle');
+  btn.getBoundingClientRect = () => ({ left: 1336, top: 8, width: 28, height: 28 });
+
+  W.__agPrismToggleTheme('light');
+  assert.equal(h.classList.contains('ag-th-sw'), true, 'must add ag-th-sw during transition');
+  assert.equal(h.classList.contains('no-transitions'), false, 'must NOT add host no-transitions class on html');
+  assert.equal(bodyLightDuringSync, true, 'dom() must update body theme classes before sO(nv) sync runs');
+
+  await Promise.resolve();
+  assert.equal(animCalls.length, 1, 'must animate ::view-transition-new(root) clipPath');
+  assert.equal(animCalls[0].opts.pseudoElement, '::view-transition-new(root)');
+  const [startClip, endClip] = animCalls[0].kfs.clipPath;
+  assert.match(startClip, /^circle\(0% at 93\.75% 2\.44%\)$/, 'start clipPath must use percentage origin matching button center');
+  assert.match(endClip, /^circle\(\d+(?:\.\d+)?% at 93\.75% 2\.44%\)$/, 'end clipPath must use percentage radius & origin (HiDPI/Retina safe)');
+
+  finishVt();
+  await Promise.resolve();
+  assert.equal(h.classList.contains('ag-th-sw'), false, 'must clean up ag-th-sw after transition finishes');
+  ctl.dispose();
 });

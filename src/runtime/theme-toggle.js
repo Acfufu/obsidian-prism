@@ -19,7 +19,7 @@
     tr: 'Açık|Koyu|Sağ tık: Oto|Duvar kağıdı modu (koyu optik) · Açık mod için tıklayın|Açık moda geçildi, duvar kağıdı duraklatıldı|Duvar kağıdına dön',
   };
   const TC = 'theme-dark|theme-light|dark|light|dark-theme|light-theme'.split('|');
-  const NT = 'no-transitions';
+  const NT = 'ag-th-sw';
   const CS = 'color-scheme';
 
   function createThemeToggleController(ctx) {
@@ -161,6 +161,7 @@
           if (skipWp) syncWpClient(false);
           else void wpSave(false, preWp);
         }
+        dom(isWpOn() ? 'dark' : nv, h);
         sO(nv); aR();
         try { W.dispatchEvent?.(new CustomEvent('ag-prism-theme-switch', { detail: { ...d, forceSlotSync: true } })); } catch {}
         if (pauseWp && !skipWp) tst(preWp);
@@ -179,8 +180,10 @@
         let vt;
         try { vt = D.startViewTransition(cm); } catch { cm(); }
         if (vt?.ready?.then) {
-          const c = (z) => `circle(${z}px at ${x}px ${y}px)`;
-          vt.ready.then(() => { if (ok()) h.animate({ clipPath: [c(0), c(Math.hypot(Math.max(x, iw - x), Math.max(y, ih - y)))] }, { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)' }); }).catch(() => {});
+          const xp = ((x / iw) * 100).toFixed(2), yp = ((y / ih) * 100).toFixed(2);
+          const rp = ((Math.hypot(Math.max(x, iw - x), Math.max(y, ih - y)) / (Math.hypot(iw, ih) / Math.SQRT2)) * 100).toFixed(2);
+          const c = (z) => `circle(${z}% at ${xp}% ${yp}%)`;
+          vt.ready.then(() => { if (ok()) h.animate({ clipPath: [c(0), c(rp)] }, { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)' }); }).catch(() => {});
           if (vt.finished?.finally) vt.finished.finally(fn); else ST(fn, 400);
           gT = ST(fn, 900);
         } else rAF(fn);

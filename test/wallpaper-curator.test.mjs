@@ -2410,9 +2410,9 @@ test('Phase 1: 左栏无缝贴合、no-transitions 冻结规则与 Wave O 统一
   );
   const styleCss = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
   assert.equal(
-    /html\.no-transitions\s+[^\{]*\{transition:none!important;animation:none!important\}/.test(styleCss),
+    /html\.ag-th-sw:not\(#_\):not\(#_\)[^\{]*\{transition:none!important;view-transition-name:none!important\}/.test(styleCss),
     true,
-    'style.css must freeze transitions and animations under html.no-transitions'
+    'style.css must freeze transitions and descendant view-transition-name under html.ag-th-sw without animation:none'
   );
 
   // 3) Wave O 统一深色舞台：ag-prism-theme-switch 保持 dark 单槽不重挂载媒体，仍在 no-transitions 期间延后 400ms 广播
