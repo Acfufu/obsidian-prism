@@ -568,7 +568,7 @@ const TELEMETRY_REMOVE_EXPRESSION = `(() => {
       }
     });
   } catch {}
-  for (const k of ['__agPrismTelemetry','__agVialCore','__agPrismCapsuleSkin','__agCsPulseVialBridge','__agCsPulseBridgeInst','__agPrismMetricsBridge','__agPulseExternalBridge','__agCsPulseCardLayout','__agCsTelemetrySpeedCard']) {
+  for (const k of ['__agPrismTelemetry','__agVialCore','__agPrismCapsuleSkin','__agCsSideQuestionCid','__agPrismSqStoreRef','__agCsPulseVialBridge','__agCsPulseBridgeInst','__agPrismMetricsBridge','__agPulseExternalBridge','__agCsPulseCardLayout','__agCsTelemetrySpeedCard']) {
     try { delete window[k]; } catch {}
     try { delete globalThis[k]; } catch {}
   }

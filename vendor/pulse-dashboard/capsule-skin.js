@@ -164,7 +164,7 @@
     ':host([data-show-tok="1"]:not([data-hide-cache="1"]):not(.icons-only)) .bar .chip[data-card="cache"]>.dim{display:inline!important}',
     ':host([data-hide-cache="1"]) .chip[data-card="cache"]>:is([data-i18n="cache"],#cache-rate,.dim){display:none!important}',
     ':host(:not(.icons-only)) .bar .chip:not([hidden])~.chip:not([hidden]){position:relative;margin-left:6px}',
-    ':host(:not(.icons-only)) .bar .chip:not([hidden])~.chip:not([hidden])::before{content:"\u00b7";position:absolute;left:-4px;top:50%;transform:translate(-50%,-50%);color:var(--mu);opacity:.32;pointer-events:none}',
+    ':host(:not(.icons-only)) .bar .chip:not([hidden])~.chip:not([hidden])::before{content:"\\00b7";position:absolute;left:-4px;top:50%;transform:translate(-50%,-50%);color:var(--mu);opacity:.32;pointer-events:none}',
     '.sub-badge{font-size:10px;opacity:.82;color:var(--em,var(--primary,#38bdf8));font-weight:500;margin-right:2px}',
     '.context-ring{width:11px;height:11px;border-radius:50%;background:conic-gradient(var(--pv-tint,#3186ff) var(--used-angle,36deg),rgba(148,163,184,.28) 0);display:inline-block;position:relative;flex:none}',
     '.context-ring::after{content:"";position:absolute;inset:2.2px;border-radius:50%;background:var(--card,#141720)}',
@@ -184,7 +184,8 @@
     '.footnote{margin:6px 0 0;font-size:10px;opacity:.58}',
   ].join('');
 
-  const SHADOW_CSS = SHADOW_BASE_CSS + TIER_CSS;
+  const RM_CSS = '.route-mm{color:#f59e0b;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.36);border-radius:4px;padding:0 3px;margin-left:2px;font:600 9.5px/1.25 var(--ui,inherit);display:inline-flex;align-items:center;flex:none}:host([data-pv-light="1"]) .route-mm{color:#b45309;background:rgba(217,119,6,.12);border-color:rgba(180,83,9,.32)}.route-mm[hidden]{display:none!important}#context-model[data-mismatch="1"]{color:var(--wn,#f59e0b)}:host([data-pv-light="1"]) #context-model[data-mismatch="1"]{color:var(--pv-w1,#b45309)}';
+  const SHADOW_CSS = SHADOW_BASE_CSS + RM_CSS + TIER_CSS;
 
   const FB_ROWS = {
     'zh-CN': '缓存|吞吐速率|首字延迟|最近速率|上下文窗口|当前模型|已用|剩余|代理|5h|周|5h 配额|周配额|累计',
@@ -263,6 +264,8 @@
 
   const isN = (v) => typeof v === 'number' && Number.isFinite(v), isS = (v) => typeof v === 'string', mx = Math.max, mn = Math.min, rd = Math.round;
   const gA = (e, k) => e?.getAttribute?.(k), sA = (e, k, v) => e?.setAttribute?.(k, String(v)), rA = (e, k) => e?.removeAttribute?.(k);
+  const sOpt = (e, k, v) => (v ? sA(e, k, v) : rA(e, k));
+  const routeTip = (rm, sm, me, fb = '—') => ((rm || sm || me) ? `Selected: ${sm || fb} | Routed: ${rm || fb}${me ? ` (${me})` : ''}` : '');
   const sT = (e, v) => { const s = String(v); if (e && e.textContent !== s) e.textContent = s; };
   const wLvl = (e, r) => (r <= 0.15 ? sA(e, 'data-warn', '2') : r <= 0.35 ? sA(e, 'data-warn', '1') : rA(e, 'data-warn'));
   const fmtTok = (n) => (!isN(n) || n < 0 ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : n >= 1e3 ? `${rd(n / 1e3)}K` : String(rd(n)));
@@ -365,7 +368,7 @@
     const sC = btn('speed', [E('span', { cls: 'rounds dim', id: 'rounds', text: '—' }), S0('tps'), E('span', { cls: 'dim', text: 'tok/s' })]);
     const tC = btn('ttft', [E('span', { [DI]: 'ttft', text: 'TTFT' }), S0('ttft-val')], { hidden: true });
     const cC = btn('cache', [E('span', { cls: 'cache-total', id: 'cache-total', text: '—' }), E('span', { cls: 'sub-badge', id: 'subagent-badge', hidden: true, text: '' }), E('span', { cls: 'dim', text: '·' }), E('span', { [DI]: 'cache', [FBI]: 'cache', text: str.cache }), S0('cache-rate')]);
-    const xC = btn('context', [E('span', { cls: C2 + 'ring', id: C2 + 'ring' }), E('span', { cls: C2 + 'label dim', [DI]: 'contextShort', text: 'Ctx' }), S0(C2 + 'percent')]);
+    const xC = btn('context', [E('span', { cls: C2 + 'ring', id: C2 + 'ring' }), E('span', { cls: C2 + 'label dim', [DI]: 'contextShort', text: 'Ctx' }), S0(C2 + 'percent'), E('span', { cls: 'route-mm', id: C2 + 'route-mm', hidden: true, 'aria-hidden': 'true', text: '\u26a1' })]);
     const sD = E('section', { cls: 'card', id: 'speed-card', hidden: true }, [E('div', { cls: 'heading' }, [E('span', { [FBI]: 'speedHeading', text: str.speedHeading })]), dl([['ttft', 'ttft'], ['latestRate', 'latest-rate']])]);
     const xD = E('section', { cls: 'card ' + C2 + 'card', id: C2 + 'card', hidden: true }, [
       E('div', { cls: 'heading' }, [E('span', { [FBI]: 'ctxHeading', text: str.ctxHeading })]),
@@ -385,10 +388,15 @@
     const mT = ctx.maxTokens > 0 ? ctx.maxTokens : null, uT = isN(ctx.usedTokens) ? ctx.usedTokens : null;
     const uf = isN(ctx.usedFraction) ? mx(0, mn(1, ctx.usedFraction)) : (uT !== null && mT ? mn(1, uT / mT) : null);
     const uT0 = uT !== null ? uT : (uf !== null && mT ? rd(uf * mT) : null), pct = uf !== null ? rd(uf * 100) : null;
-    const ca = sp.cache, model = ctx.model || sp.model || '—', subs = Number(sp.taskUsage?.subagents || 0);
+    const okS = (v) => (isS(v) && (v = v.trim()) && v !== '—' ? v : '');
+    const rm = okS(ctx.routedModel) || okS(sp.routedModel), sm = okS(ctx.selectedModel) || okS(sp.selectedModel), me = okS(ctx.modelEnum) || okS(sp.modelEnum);
+    const mm = ctx.routeMismatch === true || sp.routeMismatch === true;
+    const ca = sp.cache, qModel = okS(ctx.model) || okS(sp.model) || sm || rm || '—', dModel = rm || sm || qModel, subs = Number(sp.taskUsage?.subagents || 0);
+    const rTip = routeTip(rm, sm, me, qModel);
     const tot = sp.taskUsage?.total?.totalTokens ?? sp.tokens?.totalTokens ?? ca?.totalTokens ?? sp.totalTokens ?? 0;
-    const ch = isN(ca?.hitRate) ? ca.hitRate : isN(sp.cacheHitRate) ? sp.cacheHitRate : null, lh = ca?.latestHitRate, hit = isN(lh) ? lh : ch;
-    const hS = isN(lh) && isN(ca?.hitRate) && Math.abs(lh - ca.hitRate) >= 0.005;
+    const ch = isN(sp.avgCacheRate) ? sp.avgCacheRate : isN(ca?.hitRate) ? ca.hitRate : isN(sp.cacheHitRate) ? sp.cacheHitRate : null;
+    const lh = isN(sp.latestCacheRate) ? sp.latestCacheRate : isN(ca?.latestHitRate) ? ca.latestHitRate : null, hit = isN(lh) ? lh : ch;
+    const hS = isN(lh) && isN(ch) && Math.abs(lh - ch) >= 0.005;
     const hB = ca?.latestBreak === true && isN(hit) ? (hit < 0.45 ? '2' : '1') : '';
     if (sn?.collection?.state === 'processing') sA(fbEl, 'data-collection', 'processing'); else rA(fbEl, 'data-collection');
     applyFbLabels(sr, str);
@@ -405,7 +413,11 @@
     sT(gE('latest-rate'), isN(sp.latestTps) ? `${sp.latestTps.toFixed(1)} tok/s` : '—');
     sT(gE(C2 + 'summary'), pct !== null ? str.summary(pct, mx(0, 100 - pct)) : '—');
     sT(gE(C2 + 'tokens'), uT0 !== null && mT !== null ? `${fmtTok(uT0)} / ${fmtTok(mT)} tok` : uT0 !== null ? `${fmtTok(uT0)} tok` : '—');
-    sT(gE(C2 + 'model'), model);
+    const mEl = gE(C2 + 'model'), mmEl = gE(C2 + 'route-mm');
+    sT(mEl, mm && rm ? `${sm && sm !== rm ? `${sm} \u2192 ` : ''}\u26a1 ${rm}` : dModel);
+    sOpt(mEl, 'data-mismatch', mm && rm ? '1' : ''); sOpt(mEl, 'title', rTip);
+    if (mmEl) { mmEl.hidden = !mm; sOpt(mmEl, 'title', mm ? rTip : ''); }
+    if (it.xC) { sOpt(it.xC, 'data-route-mismatch', mm ? '1' : ''); sOpt(it.xC, 'title', mm && !cardOpen ? rTip : ''); }
     const nE = gE(C2 + 'note');
     if (nE) { nE.hidden = true; if (nE.textContent) nE.textContent = ''; }
     const fl = gE(C2 + 'fill');
@@ -413,7 +425,7 @@
     gE(C2 + 'ring')?.style?.setProperty?.('--used-angle', rd((uf || 0) * 360) + 'deg');
     if (!gA(fbEl, 'data-pv-mode')) { if (uf >= 0.85) syncAttr(fbEl, 'data-pv-crit', '1'); else if (gA(fbEl, 'data-pv-crit') === '1') rA(fbEl, 'data-pv-crit'); }
     const qGs = Array.isArray(sn?.groups) && (sn.groups.length || (!clr && !isLe)) ? (it.lG = sn.groups) : it.lG;
-    const g = resolveQuotaGroup(qGs, model, win), gn = g?.name || g?.id || '';
+    const g = resolveQuotaGroup(qGs, qModel, win), gn = g?.name || g?.id || '';
     const w5 = qWin(g?.windows?.['5h'] || g?.fiveHour), wW = qWin(g?.windows?.weekly || g?.weekly);
     let s5 = !!w5, sW = !!wW;
     if (mSet) {
@@ -477,10 +489,10 @@
   }
 
   return {
-    WP_EVENT, WP_ATTRS, wpCss, TIER_CSS, SHADOW_CSS, FB_ROWS, FB_I18N,
+    WP_EVENT, WP_ATTRS, wpCss, rmCss: RM_CSS, TIER_CSS, SHADOW_CSS, FB_ROWS, FB_I18N,
     parseRgb, isWpActive, invalidateWpCache, readWpVialState, palette, hostPal, bindWp, isDark,
     createStaticSkins, resolveTelemetrySkinAssets, syncHostSkin, hookHistory,
-    qKind, chooseQuotaGroupFallback, resolveQuotaGroup, fmtTok,
+    qKind, chooseQuotaGroupFallback, resolveQuotaGroup, fmtTok, routeTip,
     clearCardFit, fitCardPopup, applyFbLabels, createFallbackDom, paintFallbackDom,
   };
 });

@@ -325,7 +325,8 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
     files: [
       'vial-core.js', 'vendor/pulse-dashboard/capsule-skin.js',
       'vendor/pulse-dashboard/telemetry-popover-layout.js', 'vendor/pulse-dashboard/telemetry-speed-card.js',
-      'pulse-vial-bridge.js', 'vendor/pulse-dashboard/inline-fallback.js',
+      'vendor/pulse-dashboard/side-question-cid.js', 'pulse-vial-bridge.js',
+      'vendor/pulse-dashboard/inline-fallback.js',
     ],
     mountGlobal: '__agPrismTelemetry', respectSkippedByLiveCfg: true, budgetBytes: 144 * 1024,
     probeLines: stdProbe('hasTelemetry', 'telemetryCodeHash', '__agPrismTelemetry', `${gExpr('__agVialCore')} && ${gExpr('__agCsPulseVialBridge')}`),

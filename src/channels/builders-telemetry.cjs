@@ -35,6 +35,7 @@ const TELEMETRY_FILES = Object.freeze([
   'vendor/pulse-dashboard/capsule-skin.js',
   'vendor/pulse-dashboard/telemetry-popover-layout.js',
   'vendor/pulse-dashboard/telemetry-speed-card.js',
+  'vendor/pulse-dashboard/side-question-cid.js',
   'pulse-vial-bridge.js',
   'vendor/pulse-dashboard/inline-fallback.js',
 ]);
@@ -111,12 +112,28 @@ function preprocessTelemetryEntry(rel, rawSrc) {
       return m;
     });
   } else if (rel === 'vendor/pulse-dashboard/capsule-skin.js') {
-    src = src.replace(/const WD\s*=[\s\S]*?const wpCss\s*=[\s\S]*?\.replace\([^;]+;\s*\n/, (m) => {
+    src = src.replace(/const (WD|DIAG)\s*=[\s\S]*?const WCAP\s*=[^;]+;\s*\n/, (m) => {
       try {
         const ctx = {};
-        vm.runInNewContext(`${m};globalThis.__W=wpCss;globalThis.__D=WD;`, ctx, { timeout: 500 });
-        if (typeof ctx.__W === 'string' && typeof ctx.__D === 'string') {
-          return `const WD=${serializeJsonForEval(ctx.__D)},wpCss=${serializeJsonForEval(ctx.__W)};\n`;
+        vm.runInNewContext(`${m};globalThis.__W=wpCss;globalThis.__C=CAP;globalThis.__WC=WCAP;`, ctx, { timeout: 500 });
+        if (typeof ctx.__W === 'string' && typeof ctx.__C === 'string' && typeof ctx.__WC === 'string') {
+          return `const wpCss=${serializeJsonForEval(ctx.__W)},CAP=${serializeJsonForEval(ctx.__C)},WCAP=${serializeJsonForEval(ctx.__WC)};\n`;
+        }
+      } catch {}
+      return m;
+    });
+    src = src.replace(/const (TIER_CSS|SHADOW_BASE_CSS)\s*=\s*\[([\s\S]*?)\]\.join\(''\);/g, (m, name, body) => {
+      try {
+        const joined = vm.runInNewContext(`[${body}].join('')`, {}, { timeout: 500 });
+        return typeof joined === 'string' ? `const ${name}=${serializeJsonForEval(joined)};` : m;
+      } catch { return m; }
+    });
+    src = src.replace(/const FB_ROWS\s*=\s*\{([\s\S]*?)\};/, (m, body) => {
+      try {
+        const obj = vm.runInNewContext(`({${body}})`, {}, { timeout: 500 });
+        const rows = Object.entries(obj).map(([k, v]) => `${k}=${v}`);
+        if (rows.length && rows.every((r) => !r.includes('\n'))) {
+          return `const FB_ROWS=Object.fromEntries(${serializeJsonForEval(rows.join('\n'))}.split("\\n").map(r=>{const i=r.indexOf("=");return[r.slice(0,i),r.slice(i+1)]}));`;
         }
       } catch {}
       return m;
@@ -135,8 +152,8 @@ function preprocessTelemetryEntry(rel, rawSrc) {
       } catch {}
     }
     src = src.replace(
-      /\(function\(r,f\)\{typeof exports==='object'\?module\.exports=f\(r,require\([^)]+\)\):r\.__agCsPulseVialBridge=f\(r,r\.__agPrismCapsuleSkin\)\}\)/,
-      '(function(r,f){r.__agCsPulseVialBridge=f(r,r.__agPrismCapsuleSkin)})'
+      /\(function\(r,f\)\{typeof exports==='object'\?module\.exports=f\(r,require\([^)]+\)(?:,require\([^)]+\))?\):r\.__agCsPulseVialBridge=f\(r,r\.__agPrismCapsuleSkin(?:,r\.__agCsSideQuestionCid)?\)\}\)/,
+      '(function(r,f){r.__agCsPulseVialBridge=f(r,r.__agPrismCapsuleSkin,r.__agCsSideQuestionCid)})'
     );
   }
 
@@ -165,10 +182,10 @@ function compileMergedTelemetryPayload(entries) {
   // 仅对惰性挂载体执行全局别名提升，防止 SAFE_ALIAS_GLOBALS（如 clearTimeout/setTimeout）越过轻量守卫提前求值
   const mangledBodies = serializeTokens(mangleSafeLocals(foldStaticCssConstTokens(tokenizeJs(`(()=>{${bodies.join(';')}})()`))));
   const buildCombined = (bodyExpr) => `'use strict';const __W=typeof window!=='undefined'?window:null,__D=typeof document!=='undefined'?document:null;${CHANNEL_MAIN_FRAME_HOST_GUARD}
-const g=globalThis,w=__W||g,d=__D||document,GK='__agPrismTelemetry __agVialCore __agPrismCapsuleSkin __agCsPulseCardLayout __agCsTelemetrySpeedCard __agCsPulseVialBridge __agCsPulseBridgeInst'.split(' '),HP='display position left top width height opacity pointer-events visibility overflow'.split(' '),gp=()=>w.__agPrism||w.__agClaudeStyle;
+const g=globalThis,w=__W||g,d=__D||document,GK='__agPrismTelemetry __agVialCore __agPrismCapsuleSkin __agCsPulseCardLayout __agCsTelemetrySpeedCard __agCsPulseVialBridge __agCsPulseBridgeInst __agCsSideQuestionCid __agPrismSqStoreRef'.split(' '),HP='display position left top width height opacity pointer-events visibility overflow'.split(' '),gp=()=>w.__agPrism||w.__agClaudeStyle;
 const sv=(k,v)=>{if(v)try{w[k]=g[k]=v}catch{}};
 const cl=()=>{try{gp()?.detachTelemetry?.()}catch{}try{(w[GK[6]]||g[GK[6]])?.destroy?.()}catch{}try{(w[GK[0]]||g[GK[0]])?.destroy?.()}catch{}try{d.querySelectorAll?.('[data-ag-prism-fallback="1"]')?.forEach?.(n=>n.remove())}catch{}try{d.querySelectorAll?.('[data-ag-prism-hidden="1"]')?.forEach?.(e=>{e.removeAttribute('data-ag-prism-hidden');const s=e.style;if(s?.removeProperty)for(const p of HP)s.removeProperty(p)})}catch{}for(const k of GK)try{delete w[k];delete g[k]}catch{}};
-const mR=()=>{if(needDomMarkerOnReady&&!hasDomMarker()&&(isPlainHttpLocalhost||!/\\bantigravity\\b/i.test(''+(d.title||''))))return{ok:!1,status:'skipped-non-host'};let lC=null;try{const s=gp()?.getState?.();if(s?.cfg&&typeof s.cfg==='object')lC=s.cfg}catch{}if(lC&&(lC.telemetryModule==='off'||lC.telemetryModule===!1)){cl();return{ok:!0,status:'off',skippedByLiveCfg:!0}}const eC=lC||bC,ex=w[GK[0]]||g[GK[0]];if(ex&&ex.__prismCodeHash===tH&&(w[GK[1]]||g[GK[1]])&&(w[GK[2]]||g[GK[2]])&&(w[GK[5]]||g[GK[5]])){try{ex.sync?.(eC)}catch{}try{gp()?.syncTelemetry?.()}catch{}return{ok:!0,reused:!0,codeHash:tH}}cl();${bodyExpr};const mt=w[GK[0]]||g[GK[0]];if(mt&&typeof mt==='object'){mt.__prismCodeHash=tH;sv(GK[0],mt)}for(let i=1;i<6;i++)sv(GK[i],g[GK[i]]||w[GK[i]]);try{mt?.sync?.(eC)}catch{}try{gp()?.syncTelemetry?.()}catch{}try{gp()?.syncAbsorbed?.()}catch{}return{ok:!0,status:'mounted',codeHash:tH}};
+const mR=()=>{if(needDomMarkerOnReady&&!hasDomMarker()&&(isPlainHttpLocalhost||!/\\bantigravity\\b/i.test(''+(d.title||''))))return{ok:!1,status:'skipped-non-host'};let lC=null;try{const s=gp()?.getState?.();if(s?.cfg&&typeof s.cfg==='object')lC=s.cfg}catch{}if(lC&&(lC.telemetryModule==='off'||lC.telemetryModule===!1)){cl();return{ok:!0,status:'off',skippedByLiveCfg:!0}}const eC=lC||bC,ex=w[GK[0]]||g[GK[0]];if(ex&&ex.__prismCodeHash===tH&&(w[GK[1]]||g[GK[1]])&&(w[GK[2]]||g[GK[2]])&&(w[GK[5]]||g[GK[5]])&&(w[GK[7]]||g[GK[7]])){try{ex.sync?.(eC)}catch{}try{gp()?.syncTelemetry?.()}catch{}return{ok:!0,reused:!0,codeHash:tH}}cl();${bodyExpr};const mt=w[GK[0]]||g[GK[0]];if(mt&&typeof mt==='object'){mt.__prismCodeHash=tH;sv(GK[0],mt)}for(let i=1;i<6;i++)sv(GK[i],g[GK[i]]||w[GK[i]]);sv(GK[7],g[GK[7]]||w[GK[7]]);try{mt?.sync?.(eC)}catch{}try{gp()?.syncTelemetry?.()}catch{}try{gp()?.syncAbsorbed?.()}catch{}return{ok:!0,status:'mounted',codeHash:tH}};
 if((needDomMarkerOnReady||!d.documentElement)&&d.addEventListener){d.addEventListener('DOMContentLoaded',()=>{try{mR()}catch{}},{once:!0});return{ok:!0,status:'deferred',codeHash:tH}}return mR()`;
   const combined = buildCombined(mangledBodies);
   const baseBodies = minifySingleSource(`(()=>{${bodies.join(';')}})()`, { allowMemberProps: false });
