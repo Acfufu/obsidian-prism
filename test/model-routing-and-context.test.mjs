@@ -337,3 +337,172 @@ test('S109-3: context numerator prioritizes valid API baseline and resists infla
     ds.close();
   }
 });
+
+test('#352: post-compaction Path 3 falls back to lastActiveAt when createdAt is undefined and never reverts to pre-compaction baseline across failed steps', async (t) => {
+  const t0 = '2026-12-08T10:00:00.000Z';
+  const tCp = '2026-12-08T10:01:00.000Z';
+  const tErr = '2026-12-08T10:01:20.000Z';
+  const tNext = '2026-12-08T10:02:00.000Z';
+  const tRecover = '2026-12-08T10:03:00.000Z';
+  const preGen = {
+    stepIndices: [1],
+    chatModel: {
+      modelDisplayName: 'Gemini 4 Neon (High)',
+      chatStartMetadata: { createdAt: t0, startStepIndex: 0, contextWindowMetadata: { estimatedTokensUsed: 450000, maxContextTokens: 512000 } },
+      usage: { inputTokens: '450000', cacheReadTokens: '0', outputTokens: '500', apiProvider: 24, responseId: 'pre-352' },
+    },
+  };
+  const cpStep = {
+    type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: { createdAt: tCp, completedAt: tCp },
+    checkpoint: { checkpointIndex: 1, intentOnly: false, summaryTokens: 20000 },
+  };
+  const preSteps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: t0 } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: t0, completedAt: t0 } },
+    cpStep,
+  ];
+
+  // A) normal -> /compact (Path 2) -> normal turn with createdAt=undefined and no cwu (daemon-json)
+  const postCompactEst = trajectoryMetrics({
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    numTotalSteps: preSteps.length,
+    trajectory: { cascadeId: CID, steps: preSteps, generatorMetadata: [preGen] },
+  });
+  assert.equal(postCompactEst.context.compacted, true);
+  assert.equal(postCompactEst.context.sampledAt, tCp);
+  assert.ok(postCompactEst.context.usedTokens < 40000);
+
+  const postNoCreatedAt = {
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    numTotalSteps: 5,
+    trajectory: {
+      cascadeId: CID,
+      steps: [
+        ...preSteps,
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: tNext } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: tNext, completedAt: tNext } },
+      ],
+      generatorMetadata: [
+        preGen,
+        {
+          stepIndices: [4],
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            chatStartMetadata: { startStepIndex: 3 },
+            usage: { inputTokens: '4400', cacheReadTokens: '27600', outputTokens: '400', apiProvider: 24, responseId: 'post-352' },
+          },
+        },
+      ],
+    },
+  };
+  const postRes = trajectoryMetrics(postNoCreatedAt);
+  assert.equal(postRes.context.usedTokens, 32400);
+  assert.equal(postRes.context.compacted, undefined);
+  assert.equal(postRes.context.sampledAt, tNext, 'Path 3 must fall back to lastActiveAt (>= compaction.timeIso) when chatStartMetadata.createdAt is undefined');
+  assert.ok(Date.parse(postRes.context.sampledAt) >= Date.parse(postCompactEst.context.sampledAt));
+
+  // Verify DiskStatistics bit-for-bit parity on postNoCreatedAt
+  const dbDir = await fs.mkdtemp(path.join(os.tmpdir(), 'prism-disk-352-'));
+  t.after(() => fs.rm(dbDir, { recursive: true, force: true }));
+  const ds = new DiskStatistics({ file: path.join(dbDir, 'stats.sqlite'), conversationId: CID });
+  try {
+    postNoCreatedAt.trajectory.steps.forEach((s, i) => ds.addStep(i, s));
+    postNoCreatedAt.trajectory.generatorMetadata.forEach((g, i) => ds.addGenerator(i, g));
+    const diskOut = ds.finish({
+      status: postNoCreatedAt.status,
+      numTotalSteps: postNoCreatedAt.trajectory.steps.length,
+      numTotalGeneratorMetadata: postNoCreatedAt.trajectory.generatorMetadata.length,
+    });
+    assert.deepEqual(diskOut.metrics.context, postRes.context);
+  } finally {
+    ds.close();
+  }
+
+  // B1) /compact -> failed step WITH generatorMetadata & inflated cw (no cwu): must preserve compaction estimate, NEVER revert to pre-compact 450k
+  const errStep = { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_ERROR', metadata: { createdAt: tErr, completedAt: tErr } };
+  const errGen = {
+    stepIndices: [3],
+    chatModel: {
+      modelDisplayName: 'Gemini 4 Neon (High)',
+      chatStartMetadata: { startStepIndex: 3, contextWindowMetadata: { estimatedTokensUsed: 460000, maxContextTokens: 512000 } },
+      usage: { inputTokens: '0', cacheReadTokens: '0', outputTokens: '0', apiProvider: 24, responseId: 'err-352' },
+    },
+  };
+  const compactThenFail = trajectoryMetrics({
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    numTotalSteps: 4,
+    trajectory: { cascadeId: CID, steps: [...preSteps, errStep], generatorMetadata: [preGen, errGen] },
+  });
+  assert.equal(compactThenFail.context.compacted, true, 'Failed step after /compact must not hide compaction checkpoint');
+  assert.ok(compactThenFail.context.usedTokens < 40000, `Expected post-compaction estimate instead of 450k/460k, got ${compactThenFail.context.usedTokens}`);
+  assert.equal(compactThenFail.context.sampledAt, tCp);
+
+  // B2) /compact -> failed step -> valid post-compaction API turn (createdAt=undefined) cleanly reports fresh tokens and lastActiveAt
+  const recoveredRes = trajectoryMetrics({
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    numTotalSteps: 6,
+    trajectory: {
+      cascadeId: CID,
+      steps: [
+        ...preSteps,
+        errStep,
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: tRecover } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: tRecover, completedAt: tRecover } },
+      ],
+      generatorMetadata: [
+        preGen,
+        errGen,
+        {
+          stepIndices: [5],
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            chatStartMetadata: { startStepIndex: 4 },
+            usage: { inputTokens: '3500', cacheReadTokens: '24500', outputTokens: '500', apiProvider: 24, responseId: 'rec-352' },
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(recoveredRes.context.usedTokens, 28500);
+  assert.equal(recoveredRes.context.compacted, undefined);
+  assert.equal(recoveredRes.context.sampledAt, tRecover);
+
+  // B3) Post-compaction valid turn without cw followed by another failed step still preserves post-compaction 28.5k (never rolls back to pre-compaction 450k cw)
+  const postThenFailRes = trajectoryMetrics({
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    numTotalSteps: 7,
+    trajectory: {
+      cascadeId: CID,
+      steps: [
+        ...preSteps,
+        errStep,
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: tRecover } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: tRecover, completedAt: tRecover } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_ERROR', metadata: { createdAt: '2026-12-08T10:03:20.000Z', completedAt: '2026-12-08T10:03:20.000Z' } },
+      ],
+      generatorMetadata: [
+        preGen,
+        errGen,
+        {
+          stepIndices: [5],
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            chatStartMetadata: { startStepIndex: 4 },
+            usage: { inputTokens: '3500', cacheReadTokens: '24500', outputTokens: '500', apiProvider: 24, responseId: 'rec-352' },
+          },
+        },
+        {
+          stepIndices: [6],
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            chatStartMetadata: { startStepIndex: 6, contextWindowMetadata: { estimatedTokensUsed: 470000, maxContextTokens: 512000 } },
+            usage: { inputTokens: '0', cacheReadTokens: '0', outputTokens: '0', apiProvider: 24, responseId: 'err2-352' },
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(postThenFailRes.context.usedTokens, 28500, 'Post-compaction failure must keep 28.5k API baseline instead of pre-compaction 450k cw');
+});

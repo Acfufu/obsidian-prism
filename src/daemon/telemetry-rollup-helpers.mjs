@@ -2,9 +2,12 @@
 import path from 'node:path';
 import { lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import fsSafe from '../utils/fs-safe.cjs';
 import { isEphemeralFork } from '../../vendor/pulse-dashboard/sidecars/panel/ephemeral-fork.mjs';
 import { GUID_RE, USAGE_CACHE_MAX_SCOPES } from './constants.mjs';
 import { normalizeUsageScopeKey } from './telemetry-scope.mjs';
+
+const { resolveTrustedWindowsGeminiRootJunction } = fsSafe;
 
 async function lstatSafe(targetPath, expectDir) {
   try {
@@ -25,9 +28,11 @@ export async function hasAnyLocalConversationFile(ids, homeDir = homedir()) {
     if (candidates.length >= 16) break;
   }
   if (!candidates.length) return false;
-  const base = path.join(homeDir, '.gemini', 'antigravity');
+  const geminiRoot = path.join(homeDir, '.gemini');
+  const rawBase = path.join(geminiRoot, 'antigravity');
+  const base = resolveTrustedWindowsGeminiRootJunction(rawBase, { homeDir }) || rawBase;
   const convDir = path.join(base, 'conversations');
-  if (!(await lstatSafe(base, true)) || !(await lstatSafe(convDir, true))) return false;
+  if (!(await lstatSafe(geminiRoot, true)) || !(await lstatSafe(base, true)) || !(await lstatSafe(convDir, true))) return false;
   return (await Promise.all(
     candidates.flatMap((cid) => [lstatSafe(path.join(convDir, `${cid}.pb`), false), lstatSafe(path.join(convDir, `${cid}.db`), false)])
   )).some(Boolean);

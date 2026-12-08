@@ -1,6 +1,5 @@
 // Obsidian Prism 遥测服务懒加载、闲置释放与 4MB LRU 磁盘缓存引擎（无原型 Mixin，供 TelemetrySubsystem 组合调用）
 import fs from 'node:fs';
-import { lstat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -20,6 +19,7 @@ import {
   writeFileAtomicAsync,
 } from './fs-atomic.mjs';
 import { normalizeUsageScopeKey, resolveUsageScopeKey, sanitizeUsageRecord, hasRealUsageRecord } from './telemetry-scope.mjs';
+import { hasAnyLocalConversationFile } from './telemetry-rollup-helpers.mjs';
 
 export function isTelemetryDisabled(tel, cfgOverride = null) {
   try {
@@ -181,6 +181,26 @@ export function disposeEntryMetrics(tel, entry) {
   }, () => {});
 }
 
+async function ensureLazySharedMetricsStore(tel) {
+  if (!tel._lazyStore) {
+    const { MetricsStore } = await import('../../vendor/pulse-dashboard/sidecars/panel/store.mjs');
+    const activePort = discoverActivePort(tel._overridePort, tel._portFile);
+    tel._lazyStore ??= new MetricsStore({
+      dataDir: resolveTelemetryDataDir(tel),
+      rendererRpc: (m, b) => {
+        const ctx = RPC_ROUTE_STORAGE.getStore();
+        const routeOpts = ctx && ctx.owner === tel
+          ? { ...ctx, scopeKey: ctx.scopeKey || 'local' }
+          : { scopeKey: 'local' };
+        return tel.invokeRendererLsRpc(m, b, routeOpts);
+      },
+      quotaGuard: tel._quotaForceRefreshGuard,
+      ...(activePort ? { cdpPort: activePort } : {}),
+    });
+  }
+  return tel._lazyStore;
+}
+
 export async function ensureMetricsCollector(tel, entry = null) {
   const now = Date.now();
   tel._lastTelemetryActivityAt = now;
@@ -214,31 +234,28 @@ export async function ensureMetricsCollector(tel, entry = null) {
     store = await slot.storePromise;
   } else {
     if (entry) disposeEntryMetrics(tel, entry);
-    if (!tel._lazyStore) {
-      const { MetricsStore } = await import('../../vendor/pulse-dashboard/sidecars/panel/store.mjs');
-      const activePort = discoverActivePort(tel._overridePort, tel._portFile);
-      tel._lazyStore ??= new MetricsStore({
-        dataDir: resolveTelemetryDataDir(tel),
-        rendererRpc: (m, b) => {
-          const ctx = RPC_ROUTE_STORAGE.getStore();
-          const routeOpts = ctx && ctx.owner === tel
-            ? { ...ctx, scopeKey: ctx.scopeKey || 'local' }
-            : { scopeKey: 'local' };
-          return tel.invokeRendererLsRpc(m, b, routeOpts);
-        },
-        quotaGuard: tel._quotaForceRefreshGuard,
-        ...(activePort ? { cdpPort: activePort } : {}),
-      });
-    }
-    store = tel._lazyStore;
+    store = await ensureLazySharedMetricsStore(tel);
   }
   return async (input) => {
     const callNow = Date.now();
     tel._lastTelemetryActivityAt = callNow;
     if (entry) entry._lastTelemetryTouchAt = callNow;
     if (isolatedSlot) isolatedSlot.lastUsedAt = callNow;
-    if (!isolated) syncClientCdpPort(tel, store);
+    let isIsolatedCall = Boolean(isolated);
+    let activeStore = store;
     const safeId = input?.conversationId && GUID_RE.test(input.conversationId) ? input.conversationId : null;
+    if (isIsolatedCall && scopeKey === 'local' && entry && resolveUsageScopeKey({ entry }) === 'local') {
+      const alreadyVerified = entry._usageScopeVerified === true;
+      const verifiedByDisk = !alreadyVerified && Boolean(safeId) &&
+        (await hasAnyLocalConversationFile([safeId], tel._localConversationHomeDir || os.homedir()));
+      if (alreadyVerified || verifiedByDisk) {
+        if (verifiedByDisk) entry._usageScopeVerified = true;
+        isIsolatedCall = false;
+        disposeEntryMetrics(tel, entry);
+        activeStore = await ensureLazySharedMetricsStore(tel);
+      }
+    }
+    if (!isIsolatedCall) syncClientCdpPort(tel, activeStore);
     const snapParams = {
       conversationId: safeId,
       force: Boolean(input?.force),
@@ -247,25 +264,19 @@ export async function ensureMetricsCollector(tel, entry = null) {
       selectLatest: input?.selectLatest === false ? false : true,
       includeConversations: input?.includeConversations !== false,
     };
-    const base = !isolated && entry
-      ? await RPC_ROUTE_STORAGE.run({ owner: tel, preferredEntry: entry, scopeKey: 'local' }, () => store.snapshot(snapParams))
-      : await store.snapshot(snapParams);
-    if (isolated && !store.owned()) throw new Error('renderer_document_replaced');
-    if (isolated && scopeKey === 'local' && entry && entry._usageScopeVerified !== true && base?.connection === 'live' && resolveUsageScopeKey({ entry }) === 'local') {
-      const ids = [safeId, ...(Array.isArray(base?.conversations) ? base.conversations.slice(0, 8).map((c) => c?.id) : [])]
-        .filter((x) => typeof x === 'string' && GUID_RE.test(x))
-        .map((x) => x.toLowerCase());
-      const convDir = path.join(tel._localConversationHomeDir || os.homedir(), '.gemini', 'antigravity', 'conversations');
-      const localMatch = ids.length > 0 && (await Promise.all(
-        ids.flatMap((cid) => [lstat(path.join(convDir, `${cid}.pb`)).then((s) => !s.isSymbolicLink() && s.isFile(), () => false), lstat(path.join(convDir, `${cid}.db`)).then((s) => !s.isSymbolicLink() && s.isFile(), () => false)])
-      )).some(Boolean);
-      if (localMatch) {
+    const base = !isIsolatedCall && entry
+      ? await RPC_ROUTE_STORAGE.run({ owner: tel, preferredEntry: entry, scopeKey: 'local' }, () => activeStore.snapshot(snapParams))
+      : await activeStore.snapshot(snapParams);
+    if (isIsolatedCall && !activeStore.owned()) throw new Error('renderer_document_replaced');
+    if (isIsolatedCall && scopeKey === 'local' && entry && entry._usageScopeVerified !== true && base?.connection === 'live' && resolveUsageScopeKey({ entry }) === 'local') {
+      const ids = [safeId, ...(Array.isArray(base?.conversations) ? base.conversations.slice(0, 8).map((c) => c?.id) : [])];
+      if (await hasAnyLocalConversationFile(ids, tel._localConversationHomeDir || os.homedir())) {
         entry._usageScopeVerified = true;
         disposeEntryMetrics(tel, entry);
       }
     }
     let usageSnap = null;
-    if (!isolated && input?.includeUsage === true) {
+    if (!isIsolatedCall && input?.includeUsage === true) {
       if (!tel._lazyUsage) {
         await ensureLazyDesktopUsage(tel).catch(() => null);
       }
@@ -276,8 +287,8 @@ export async function ensureMetricsCollector(tel, entry = null) {
           .catch(() => null);
       }
     }
-    const transportMode = store.client?.server?.mode === 'renderer-proxy' ? 'renderer-proxy' : '';
-    const scopeTag = isolated && scopeKey && scopeKey !== 'local' ? { scopeKey } : {};
+    const transportMode = activeStore.client?.server?.mode === 'renderer-proxy' ? 'renderer-proxy' : '';
+    const scopeTag = isIsolatedCall && scopeKey && scopeKey !== 'local' ? { scopeKey } : {};
     return { ...base, ...(transportMode ? { transport: transportMode } : {}), ...scopeTag, usage: usageSnap };
   };
 }

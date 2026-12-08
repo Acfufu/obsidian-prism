@@ -42,7 +42,8 @@ function isValidSnap(cid,snap,prev){
     const sE=isLocalEst(snap),pE=isLocalEst(prev);
     if(sE!==pE)return!sE;
   }
-  return!(snap?.speed&&(ctxTs(snap)||0)<(ctxTs(prev)||0));
+  const snapTs=ctxTs(snap),prevTs=ctxTs(prev);
+  return!(snap?.speed&&iN(snapTs)&&iN(prevTs)&&snapTs<prevTs);
 }
 function syncQuotaGroups(s,box,fr=false){
   if(!s||typeof s!=="object"||isLocalEst(s))return s;

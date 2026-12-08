@@ -174,7 +174,8 @@
     const iSP = (n) => !!gSQ()?.isSidePanelNode?.(n), parseMet = (s) => gSC()?.parseMetrics?.(s) || null;
     const isLE = (s) => !!(s && (s.connection === LE || s.source === LE));
     const ctxTs = (s) => gSC()?.ctxTs?.(s) ?? (v => isNum(v) ? v : Date.parse(v || ''))(s?.speed?.context?.sampledAt);
-    const isValidSnap = (c, s, p) => (gSC()?.isValidSnap ? gSC().isValidSnap(c, s, p) : !!(s && typeof s === 'object' && (!s.speed?.[CK] || s.speed[CK] === c) && !(p && isLE(s) !== isLE(p) ? isLE(s) : s.speed && (ctxTs(s) || 0) < (ctxTs(p) || 0))));
+    const isOlderTs = (s, p, snapTs = ctxTs(s), prevTs = ctxTs(p)) => isNum(snapTs) && isNum(prevTs) && snapTs < prevTs;
+    const isValidSnap = (c, s, p) => (gSC()?.isValidSnap ? gSC().isValidSnap(c, s, p) : !!(s && typeof s === 'object' && (!s.speed?.[CK] || s.speed[CK] === c) && !(p && isLE(s) !== isLE(p) ? isLE(s) : s.speed && isOlderTs(s, p))));
 
     let md = 'auto', qm = 'compact', mStr = '', scOn = !1, ordStr = '';
     let wTm = null, rTm = null, pTm = null, swTm = null, bTm = null, bIdx = 0, bGen = 0, bBase = null, bCid = null, cOff = null, pCmAt = 0, wBsy = !1, pxM = !1;
@@ -192,7 +193,7 @@
       if (p) {
         const sE = isLE(s), pE = isLE(p);
         if (sE && !pE) return;
-        if (sE === pE) { const pt = ctxTs(p), nt = ctxTs(s); if (isNum(pt) && isNum(nt) && nt < pt) return; }
+        if (sE === pE && isOlderTs(s, p)) return;
       }
       lruSet(SC, c, s, LMX);
     };

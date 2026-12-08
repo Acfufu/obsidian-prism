@@ -9,8 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 import { PrismDaemon } from '../sidecars/daemon/main.mjs';
 import { buildRendererRpcExpression } from '../vendor/pulse-dashboard/sidecars/panel/renderer-rpc-adapter.mjs';
-import { buildUsageDiskCacheSerialized } from '../src/daemon/telemetry-cache.mjs';
+import { buildUsageDiskCacheSerialized, ensureMetricsCollector } from '../src/daemon/telemetry-cache.mjs';
 import { hasAnyLocalConversationFile } from '../src/daemon/telemetry-service.mjs';
+import { RPC_ROUTE_STORAGE } from '../src/daemon/constants.mjs';
+import { QuotaForceRefreshGuard } from '../src/daemon/quota-guard.mjs';
+import { createScopedRendererClient, resolveEntryScopeKey } from '../src/daemon/telemetry-scope.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -343,4 +346,171 @@ test('home-studio-storage and disk cache prioritize main sessions over subagent 
     assert.ok(savedLocal[id], `Disk cache trim must preserve older main session ${id} ahead of 1250 newer subagents`);
   }
   assert.ok(savedLocal[selfPoisonId], 'Self-parented record must be treated as main session rather than evicted as subagent');
+});
+
+test('#352: ensureMetricsCollector pre-verifies unverified local entries by conversationId on disk (including trusted Windows junction) while keeping remote/missing/symlink strictly isolated', async (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-352-scope-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const tmpHome = path.join(tmpRoot, 'home');
+  const convDir = path.join(tmpHome, '.gemini', 'antigravity', 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+  const localPbId = mkGuid(7101);
+  const localDbId = mkGuid(7102);
+  const missingId = mkGuid(7103);
+  const dirCollisionId = mkGuid(7104);
+  fs.writeFileSync(path.join(convDir, `${localPbId}.pb`), 'pb-stub');
+  fs.writeFileSync(path.join(convDir, `${localDbId}.db`), 'db-stub');
+  fs.mkdirSync(path.join(convDir, `${dirCollisionId}.pb`), { recursive: true });
+
+  const makeEntry = (pageId, detectedScopeKey = '', extra = {}) => ({
+    pageId,
+    sidebarDocument: 1,
+    detectedScopeKey,
+    _usageScopeVerified: false,
+    title: extra.title || 'Outside of Project - Antigravity',
+    url: extra.url || 'vscode-file://vscode-app/workbench.html',
+    session: { closed: false },
+  });
+
+  const makeTel = (homeDir) => {
+    let isolatedRpcCalls = 0;
+    let lazyCalls = 0;
+    let lastLazyRoute = null;
+    const tel = {
+      _localConversationHomeDir: homeDir,
+      _telemetryDataDir: path.join(tmpRoot, 'tel-data'),
+      _entryStores: new Map(),
+      _quotaForceRefreshGuard: new QuotaForceRefreshGuard(),
+      resolveEntryScopeKey: (e) => resolveEntryScopeKey(e),
+      createScopedRendererClient: (entry, scopeKey, extraOpts) => createScopedRendererClient(tel, entry, scopeKey, extraOpts),
+      invokeRendererLsRpc: async (method, _body, route) => {
+        isolatedRpcCalls += 1;
+        if (method === 'GetUserStatus') return { userStatus: { email: 'remote@example.test' } };
+        if (method === 'RetrieveUserQuotaSummary') return { response: { groups: [{ displayName: route.scopeKey || 'local', buckets: [] }] } };
+        return {};
+      },
+      _lazyStore: {
+        client: { server: { mode: 'daemon-json' } },
+        async snapshot(input) {
+          lazyCalls += 1;
+          lastLazyRoute = RPC_ROUTE_STORAGE.getStore();
+          return {
+            connection: 'live',
+            groups: [],
+            speed: { conversationId: input.conversationId, context: { usedTokens: 32000, maxTokens: 512000 } },
+          };
+        },
+      },
+      getStats: () => ({ isolatedRpcCalls, lazyCalls, lastLazyRoute }),
+    };
+    return tel;
+  };
+
+  // 1) Unverified local entry with .pb on disk immediately routes VERY FIRST call to _lazyStore (0 isolated renderer-proxy calls)
+  const telLocal = makeTel(tmpHome);
+  const localEntry = makeEntry('page-local-pb');
+  const collectPb = await ensureMetricsCollector(telLocal, localEntry);
+  const resPb = await collectPb({ conversationId: localPbId });
+  assert.equal(localEntry._usageScopeVerified, true);
+  assert.equal(telLocal.getStats().isolatedRpcCalls, 0, 'First call for verified local .pb must execute 0 isolated renderer-proxy calls');
+  assert.equal(telLocal.getStats().lazyCalls, 1, 'First call must route directly to _lazyStore');
+  assert.equal(telLocal.getStats().lastLazyRoute?.preferredEntry, localEntry);
+  assert.equal(telLocal.getStats().lastLazyRoute?.scopeKey, 'local');
+  assert.equal(telLocal._entryStores.size, 0, 'Pre-verified entry must dispose isolated slot immediately');
+  assert.notEqual(resPb.transport, 'renderer-proxy');
+
+  // 2) Unverified local entry with .db on disk also pre-verifies cleanly (plus concurrent reuse of same collector)
+  const telDb = makeTel(tmpHome);
+  const dbEntry = makeEntry('page-local-db');
+  const [c1, c2] = await Promise.all([ensureMetricsCollector(telDb, dbEntry), ensureMetricsCollector(telDb, dbEntry)]);
+  const [r1, r2] = await Promise.all([c1({ conversationId: localDbId }), c2({ conversationId: localDbId })]);
+  assert.equal(dbEntry._usageScopeVerified, true);
+  assert.equal(telDb.getStats().isolatedRpcCalls, 0);
+  assert.equal(telDb.getStats().lazyCalls, 2);
+  assert.equal(r1.speed.conversationId, localDbId);
+  assert.equal(r2.speed.conversationId, localDbId);
+
+  // 3) Remote SSH entry, non-local resolveUsageScopeKey, missing UUID, and dir collision MUST remain strictly isolated
+  const sshEntry = makeEntry('page-ssh', 'ssh:prod-box', { title: 'repo [SSH: prod-box]' });
+  const telSsh = makeTel(tmpHome);
+  const collectSsh = await ensureMetricsCollector(telSsh, sshEntry);
+  const resSsh = await collectSsh({ conversationId: localPbId });
+  assert.equal(sshEntry._usageScopeVerified, false);
+  assert.equal(resSsh.scopeKey, 'ssh:prod-box');
+  assert.equal(resSsh.transport, 'renderer-proxy');
+  assert.equal(telSsh.getStats().lazyCalls, 0, 'Remote SSH entry must NEVER reach _lazyStore even if local UUID collides');
+  assert.ok(telSsh.getStats().isolatedRpcCalls > 0);
+
+  const urlRemoteEntry = makeEntry('page-url-remote', '', { url: 'vscode-file://vscode-app/?remoteAuthority=ssh-remote%2Bprod-box' });
+  const telUrlRem = makeTel(tmpHome);
+  const collectUrlRem = await ensureMetricsCollector(telUrlRem, urlRemoteEntry);
+  const resUrlRem = await collectUrlRem({ conversationId: localPbId });
+  assert.equal(urlRemoteEntry._usageScopeVerified, false);
+  assert.equal(resUrlRem.scopeKey, 'ssh:prod-box');
+  assert.equal(telUrlRem.getStats().lazyCalls, 0);
+
+  for (const [label, badCid] of [['missing', missingId], ['dir-collision', dirCollisionId]]) {
+    const badEntry = makeEntry(`page-${label}`);
+    const telBad = makeTel(tmpHome);
+    const collectBad = await ensureMetricsCollector(telBad, badEntry);
+    const resBad = await collectBad({ conversationId: badCid });
+    assert.equal(badEntry._usageScopeVerified, false, `${label} UUID must remain unverified`);
+    assert.equal(resBad.transport, 'renderer-proxy', `${label} UUID must remain on isolated renderer-proxy`);
+    assert.equal(telBad.getStats().lazyCalls, 0);
+  }
+
+  // 4) Windows trusted NTFS junction at ~/.gemini/antigravity passes, while untrusted conversations junction / file symlink stays isolated
+  if (process.platform === 'win32') {
+    const juncHome = path.join(tmpRoot, 'junc-home');
+    const juncGemini = path.join(juncHome, '.gemini');
+    const realAgy = path.join(tmpRoot, 'real-agy');
+    const realConvDir = path.join(realAgy, 'conversations');
+    fs.mkdirSync(juncGemini, { recursive: true });
+    fs.mkdirSync(realConvDir, { recursive: true });
+    const juncCid = mkGuid(7201);
+    const linkFileCid = mkGuid(7202);
+    const outsideTarget = path.join(tmpRoot, 'outside.pb');
+    fs.writeFileSync(path.join(realConvDir, `${juncCid}.pb`), 'junc-pb');
+    fs.writeFileSync(outsideTarget, 'outside');
+    fs.symlinkSync(realAgy, path.join(juncGemini, 'antigravity'), 'junction');
+
+    const telJunc = makeTel(juncHome);
+    const juncEntry = makeEntry('page-win-junc');
+    const collectJunc = await ensureMetricsCollector(telJunc, juncEntry);
+    await collectJunc({ conversationId: juncCid });
+    assert.equal(juncEntry._usageScopeVerified, true, 'Trusted Windows ~/.gemini/antigravity junction must pre-verify');
+    assert.equal(telJunc.getStats().isolatedRpcCalls, 0);
+    assert.equal(telJunc.getStats().lazyCalls, 1);
+
+    // Symlinked/junctioned conversations dir or symlinked .pb inside conversations must be rejected
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideTarget, path.join(realConvDir, `${linkFileCid}.pb`), 'file');
+      symlinkCreated = true;
+    } catch {}
+    if (symlinkCreated) {
+      assert.equal(await hasAnyLocalConversationFile([linkFileCid], juncHome), false, 'Symlinked .pb file must be rejected');
+      const symEntry = makeEntry('page-sym-file');
+      const telSym = makeTel(juncHome);
+      const collectSym = await ensureMetricsCollector(telSym, symEntry);
+      const resSym = await collectSym({ conversationId: linkFileCid });
+      assert.equal(symEntry._usageScopeVerified, false);
+      assert.equal(resSym.transport, 'renderer-proxy');
+      assert.equal(telSym.getStats().lazyCalls, 0);
+    }
+
+    const evilJuncHome = path.join(tmpRoot, 'evil-conv-junc-home');
+    const evilAgy = path.join(evilJuncHome, '.gemini', 'antigravity');
+    fs.mkdirSync(evilAgy, { recursive: true });
+    fs.symlinkSync(realConvDir, path.join(evilAgy, 'conversations'), 'junction');
+    assert.equal(await hasAnyLocalConversationFile([juncCid], evilJuncHome), false, 'Untrusted conversations/ junction must be rejected');
+    const evilEntry = makeEntry('page-evil-conv-junc');
+    const telEvil = makeTel(evilJuncHome);
+    const collectEvil = await ensureMetricsCollector(telEvil, evilEntry);
+    const resEvil = await collectEvil({ conversationId: juncCid });
+    assert.equal(evilEntry._usageScopeVerified, false);
+    assert.equal(resEvil.transport, 'renderer-proxy');
+    assert.equal(telEvil.getStats().lazyCalls, 0);
+  }
 });
