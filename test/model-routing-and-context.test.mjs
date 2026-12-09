@@ -73,6 +73,30 @@ test('S109-2: canonicalModelBase & zero-false-positive detectRouteMismatch acros
     false
   );
   assert.equal(detectRouteMismatch({ selectedModel: 'Gemini 4 Neon (High)', routedModel: '', customMetadata: { used_claude: 'true' } }), true);
+  // Session-sticky used_claude / used_non_gemini_model must NOT false-alarm when current step proves Google Gemini
+  assert.equal(
+    detectRouteMismatch({
+      selectedModel: 'Gemini 4 Neon (High)',
+      routedModel: 'gemini-4-neon',
+      apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+      customMetadata: { used_claude: 'true', used_non_gemini_model: 'true' },
+    }),
+    false
+  );
+  assert.equal(
+    detectRouteMismatch({
+      selectedModel: 'Gemini 4 Neon (High)',
+      routedModel: 'MODEL_PLACEHOLDER_M535',
+      modelEnum: 'MODEL_PLACEHOLDER_M535',
+      knownModelEnums: new Set(['MODEL_PLACEHOLDER_M535']),
+      apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+      customMetadata: { used_claude: 'true' },
+    }),
+    false
+  );
+  // Generic selected "Gemini 4" allows concrete routed tier, but specific "Gemini 4 Neon" downgraded to stripped "gemini-4" is flagged
+  assert.equal(detectRouteMismatch({ selectedModel: 'Gemini 4', routedModel: 'gemini-4-neon' }), false);
+  assert.equal(detectRouteMismatch({ selectedModel: 'Gemini 4 Neon (High)', routedModel: 'gemini-4' }), true);
 });
 
 test('S109-2: TrajectoryJson, RPC adapter, normalizers, MetricsStore, metrics-delta & usage ledger dual-track passthrough', async (t) => {

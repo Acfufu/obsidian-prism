@@ -83,17 +83,23 @@ function isKnownPublicEnum(knownModelEnums, modelEnum) {
 }
 
 /** Zero-false-positive mismatch detector between UI-selected model and backend-routed model. */
-export function detectRouteMismatch({ selectedModel = null, routedModel = null, modelEnum = null, knownModelEnums = null, customMetadata = null } = {}) {
+export function detectRouteMismatch({ selectedModel = null, routedModel = null, modelEnum = null, knownModelEnums = null, customMetadata = null, apiProvider = null } = {}) {
   const sel = cleanStr(selectedModel);
   const selFam = modelFamilyOf(sel);
-  if (selFam === 'gemini' && (customMetadata?.used_claude === 'true' || customMetadata?.used_claude === true || customMetadata?.used_non_gemini_model === 'true' || customMetadata?.used_non_gemini_model === true)) {
+  const routed = cleanStr(routedModel);
+  const routedFam = modelFamilyOf(routed);
+  const isStepGemini = routedFam === 'gemini' || (!routedFam && /GOOGLE_GEMINI/i.test(String(apiProvider || '')));
+  if (
+    selFam === 'gemini' &&
+    !isStepGemini &&
+    (customMetadata?.used_claude === 'true' || customMetadata?.used_claude === true || customMetadata?.used_non_gemini_model === 'true' || customMetadata?.used_non_gemini_model === true)
+  ) {
     return true;
   }
   const enumStr = cleanStr(modelEnum);
   if (enumStr && !/^\d+$/.test(enumStr) && !isKnownPublicEnum(knownModelEnums, enumStr)) {
     return true;
   }
-  const routed = cleanStr(routedModel);
   if (routed && GRAY_ROUTE_SUFFIX_RE.test(routed) && !(sel && GRAY_ROUTE_SUFFIX_RE.test(sel))) {
     return true;
   }
@@ -101,13 +107,12 @@ export function detectRouteMismatch({ selectedModel = null, routedModel = null, 
   if (/^(?:auto|default|router|recommended|unknown|model #?\d+|\d+)$/i.test(sel) || /^(?:auto|default|router|recommended|unknown|model #?\d+|\d+)$/i.test(routed)) {
     return false;
   }
-  const routedFam = modelFamilyOf(routed);
   if (!routedFam && !modelContextCapacity(routed)) return false;
   if (selFam && routedFam && selFam !== routedFam) return true;
   const selBase = normCompareBase(sel);
   const routedBase = normCompareBase(routed);
   if (!selBase || !routedBase || selBase === routedBase) return false;
-  if ((selBase === 'gemini 4' && routedBase.startsWith('gemini 4 ')) || (routedBase === 'gemini 4' && selBase.startsWith('gemini 4 '))) {
+  if (selBase === 'gemini 4' && routedBase.startsWith('gemini 4 ')) {
     return false;
   }
   return true;
@@ -120,7 +125,14 @@ function resolveChatRouting(chat, usage, knownModelEnums, knownModelLabels) {
   const modelEnum = cleanStr(chat?.customMetadata?.model_enum) || cleanStr(chat?.modelEnum) || cleanStr(mapGet(knownModelEnums, keyStr)) || (keyStr && !/^\d+$/.test(keyStr) ? keyStr : '') || null;
   const selectedModel = cleanStr(chat?.selectedModel) || cleanStr(chat?.modelDisplayName) || cleanStr(mapGet(knownModelLabels, keyStr)) || null;
   const routedModel = cleanStr(chat?.responseModelFull) || cleanStr(chat?.responseModel) || modelEnum || null;
-  const routeMismatch = detectRouteMismatch({ selectedModel, routedModel, modelEnum, knownModelEnums, customMetadata: chat?.customMetadata });
+  const routeMismatch = detectRouteMismatch({
+    selectedModel,
+    routedModel,
+    modelEnum,
+    knownModelEnums,
+    customMetadata: chat?.customMetadata,
+    apiProvider: chat?.usage?.apiProvider ?? usage?.apiProvider ?? null,
+  });
   const routedRecognized = routedModel && (QUOTA_KNOWN_RE.test(formatModelName(routedModel) || routedModel) || modelContextCapacity(routedModel));
   const routedDisplay = routedRecognized ? (formatModelName(routedModel) || routedModel) : '';
   const effectiveModel = (routeMismatch && routedDisplay)
