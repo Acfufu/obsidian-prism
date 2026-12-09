@@ -489,6 +489,7 @@ export async function invokeRendererLsRpc(tel, method, body = {}, opts = null) {
       if (decision.action === 'cached') return { ...decision.result, fetchedAt: decision.fetchedAt };
       effectiveBody = decision.body;
     }
+    if (isQuotaRpc && scopeKey !== 'local') effectiveBody = { ...effectiveBody, remote: true };
     try {
       if (!(tel._rendererEvalInFlight instanceof Map)) tel._rendererEvalInFlight = new Map();
       const evalKey = `${entry?.pageId || ''}::${generation}::${method}::${JSON.stringify(effectiveBody || {})}`;

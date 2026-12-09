@@ -43,6 +43,7 @@ function buildRendererRpcParams(method, body = {}) {
     }
   } else if (method === 'RetrieveUserQuotaSummary') {
     safeParams.forceRefresh = body?.forceRefresh === true;
+    if (body?.remote === true) safeParams.remote = true;
   } else if (method === 'GetAllCascadeTrajectories') {
     const rawMax = Number(body?.maxEntries);
     if (Number.isInteger(rawMax) && rawMax >= 1 && rawMax <= 4096) safeParams.maxEntries = rawMax;
@@ -108,6 +109,80 @@ const clearCachedLs = () => clearCachedRef('__agPrismLsRef');
 const saveCachedLs = (v) => saveCachedRef('__agPrismLsRef', v);
 const saveCachedStore = (st) => saveCachedRef('__agPrismStoreRef', st);
 const saveCachedAgentMgr = (mgr) => saveCachedRef('__agPrismAgentMgrRef', mgr);
+const rendererFiberRoot = () => {
+  const root = document.getElementById('root') || document.body;
+  const fk = root && Object.keys(root).find((k) => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+  return fk ? root[fk] : null;
+};
+const findFiberMatch = (root, match) => {
+  if (!root) return null;
+  const q = [root];
+  let qi = 0;
+  const seen = new Set();
+  while (qi < q.length && seen.size < fiberMax) {
+    const f = q[qi++];
+    if (!f || seen.has(f)) continue;
+    seen.add(f);
+    const found = match(f);
+    if (found) return found;
+    if (f.child) q.push(f.child);
+    if (f.sibling) q.push(f.sibling);
+  }
+  return null;
+};
+const getQuotaSvcCache = () => {
+  if (!g || typeof WeakMap !== 'function') return null;
+  if (g.__agPrismQuotaSvcCache instanceof WeakMap) return g.__agPrismQuotaSvcCache;
+  try {
+    const m = new WeakMap();
+    Object.defineProperty(g, '__agPrismQuotaSvcCache', { value: m, configurable: true, writable: true, enumerable: false });
+    return m;
+  } catch { return null; }
+};
+const isFiberAttachedToProvider = (fiber, activeLs) => {
+  if (!fiber) return false;
+  let cur = fiber;
+  for (let depth = 0; cur && depth < 60; depth += 1) {
+    const val = cur.memoizedProps && cur.memoizedProps.value;
+    if (isLs(val)) return val === activeLs;
+    const parent = cur.return;
+    if (!parent) return false;
+    let c = parent.child;
+    let foundChild = false;
+    for (let s = 0; c && s < 64; s += 1, c = c.sibling) {
+      if (c === cur) { foundChild = true; break; }
+    }
+    if (!foundChild) return false;
+    cur = parent;
+  }
+  return false;
+};
+// Antigravity 2.39+ exposes retrieveUserQuotaSummary on core.cloudCodeService rather than the LS wrapper.
+const findHostQuotaService = (activeLs) => {
+  const root = rendererFiberRoot();
+  if (!root) return null;
+  const cache = getQuotaSvcCache();
+  const cached = cache && activeLs && typeof activeLs === 'object' ? cache.get(activeLs) : null;
+  if (cached && cached.root === root) {
+    const svc = cached.fiber?.memoizedProps?.value?.core?.cloudCodeService;
+    if (typeof svc?.retrieveUserQuotaSummary === 'function' && isFiberAttachedToProvider(cached.fiber, activeLs)) {
+      return svc;
+    }
+  }
+  const hit = findFiberMatch(root, (fiber) => {
+    const svc = fiber.memoizedProps?.value?.core?.cloudCodeService;
+    if (typeof svc?.retrieveUserQuotaSummary !== 'function') return null;
+    for (let provider = fiber, depth = 0; provider && depth < 60; provider = provider.return, depth += 1) {
+      const val = provider.memoizedProps && provider.memoizedProps.value;
+      if (isLs(val)) return val === activeLs ? { fiber, svc } : null;
+    }
+    return null;
+  });
+  if (hit && cache && activeLs && typeof activeLs === 'object') {
+    try { cache.set(activeLs, { root, fiber: hit.fiber }); } catch {}
+  }
+  return hit ? hit.svc : null;
+};
 let usedCache = false;
 const findLs = (forceRescan = false) => {
   if (!forceRescan) {
@@ -120,24 +195,13 @@ const findLs = (forceRescan = false) => {
     } catch {}
   }
   usedCache = false;
-  const root = document.getElementById('root') || document.body;
+  const root = rendererFiberRoot();
   if (!root) return null;
-  const fk = Object.keys(root).find((k) => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
-  if (!fk || !root[fk]) return null;
-  const q = [root[fk]];
-  let qi = 0;
-  const seen = new Set();
-  let visited = 0;
-  while (qi < q.length && visited < fiberMax) {
-    const f = q[qi++];
-    if (!f || seen.has(f)) continue;
-    seen.add(f);
-    visited += 1;
-    const v = f.memoizedProps && f.memoizedProps.value;
-    if (isLs(v)) { saveCachedLs(v); clearCachedRef('__agPrismLsMiss'); return v; }
-    if (f.child) q.push(f.child);
-    if (f.sibling) q.push(f.sibling);
-  }
+  const ls = findFiberMatch(root, (fiber) => {
+    const v = fiber.memoizedProps && fiber.memoizedProps.value;
+    return isLs(v) ? v : null;
+  });
+  if (ls) { saveCachedLs(ls); clearCachedRef('__agPrismLsMiss'); return ls; }
   try { if (g) g.__agPrismLsMiss = Date.now(); } catch {}
   return null;
 };
@@ -682,15 +746,19 @@ const execWithLs = async (activeLs, retry = false) => {
     };
   }
   if (params.method === 'RetrieveUserQuotaSummary') {
-    const quotaFn = typeof activeLs?.retrieveUserQuotaSummary === 'function'
-      ? (req) => activeLs.retrieveUserQuotaSummary(req)
-      : (activeLs?.cloudCodeService && typeof activeLs.cloudCodeService.retrieveUserQuotaSummary === 'function'
-        ? (req) => activeLs.cloudCodeService.retrieveUserQuotaSummary(req)
-        : null);
-    if (!quotaFn) {
-      return { ok: false, error: 'renderer_quota_summary_unavailable', nonTransport: true };
+    const forceRefresh = !retry && params.forceRefresh === true;
+    let r;
+    if (typeof activeLs?.retrieveUserQuotaSummary === 'function') {
+      r = await activeLs.retrieveUserQuotaSummary(forceRefresh ? { forceRefresh: true } : {});
+    } else if (activeLs?.cloudCodeService && typeof activeLs.cloudCodeService.retrieveUserQuotaSummary === 'function') {
+      r = await activeLs.cloudCodeService.retrieveUserQuotaSummary(forceRefresh ? { forceRefresh: true } : {});
+    } else {
+      const service = isRemoteWin ? null : findHostQuotaService(activeLs);
+      if (!service) {
+        return { ok: false, error: 'renderer_quota_summary_unavailable', nonTransport: true };
+      }
+      r = await service.retrieveUserQuotaSummary(forceRefresh);
     }
-    const r = await quotaFn(!retry && params.forceRefresh ? { forceRefresh: true } : {});
     const root = (r && r.response) || r || {};
     const groups = Array.isArray(root.groups) ? root.groups.map((g) => ({
       displayName: g && g.displayName,

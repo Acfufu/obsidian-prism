@@ -2,12 +2,122 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { buildRendererRpcExpression, normalizeRendererQuotaSummary } from '../vendor/pulse-dashboard/sidecars/panel/renderer-rpc-adapter.mjs';
+import { quotaMetrics } from '../vendor/pulse-dashboard/sidecars/panel/metrics.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, '..');
 const usageCore = require(path.join(ROOT, 'usage-core.js'));
 const inlineMod = require(path.join(ROOT, 'vendor', 'pulse-dashboard', 'inline-fallback.js'));
+
+test('PR #386: renderer quota uses paired core.cloudCodeService with WeakMap cache, strict boolean arg, remote/foreign rejection, and nonTransport fallback', async () => {
+  const now = Date.parse('2026-12-09T03:00:00Z');
+  const resetTime = { seconds: BigInt(now / 1000 + 6 * 86400), nanos: 0 };
+  const calls = [];
+  const service = {
+    async retrieveUserQuotaSummary(forceRefresh) {
+      assert.equal(this, service);
+      assert.equal(typeof forceRefresh, 'boolean', 'core.cloudCodeService expects strict boolean forceRefresh');
+      calls.push(forceRefresh);
+      return {
+        response: {
+          groups: [
+            {
+              displayName: 'Gemini Models',
+              buckets: [
+                { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.74 } },
+                { bucketId: 'gemini-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.38 }, resetTime },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  };
+  let unrelatedReads = 0;
+  const unrelatedProvider = {
+    memoizedProps: {
+      value: {
+        core: {
+          get cloudCodeService() {
+            unrelatedReads += 1;
+            return {
+              retrieveUserQuotaSummary() {
+                assert.fail('An unrelated quota provider must never be called');
+              },
+            };
+          },
+        },
+      },
+    },
+  };
+  const legacy = { getUserStatus() {}, getCascadeTrajectory() {} };
+  let pairedReads = 0;
+  const pairedProps = {
+    value: {
+      core: {
+        get cloudCodeService() {
+          pairedReads += 1;
+          return service;
+        },
+      },
+    },
+  };
+  const lsProvider = { memoizedProps: { value: legacy } };
+  const pairedFiber = { return: lsProvider, memoizedProps: pairedProps };
+  lsProvider.child = pairedFiber;
+  unrelatedProvider.sibling = lsProvider;
+  const root = { '__reactContainer$test': { child: unrelatedProvider } };
+  const context = vm.createContext({
+    document: { getElementById: () => root },
+    WeakMap,
+    WeakRef: globalThis.WeakRef,
+    Set,
+    Map,
+    Date,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    JSON,
+    Promise,
+  });
+  context.window = context;
+  context.globalThis = context;
+  const retrieve = (body = {}) => vm.runInContext(buildRendererRpcExpression('RetrieveUserQuotaSummary', body), context);
+
+  // 1) Initial call locates paired core.cloudCodeService via Fiber, passes false, and returns 5h + weekly buckets
+  const result = await retrieve();
+  assert.equal(result.ok, true, result.error);
+  const [group] = quotaMetrics(normalizeRendererQuotaSummary(result.data), now);
+  assert.equal(group.windows['5h'].remaining, 0.74);
+  assert.equal(group.windows.weekly.remaining, 0.38);
+  assert.equal(group.windows.weekly.resetAt, '2026-12-15T03:00:00.000Z');
+  const unrelatedAfterScan = unrelatedReads;
+
+  // 2) Second call uses WeakMap cache (0 re-scans of unrelatedProvider) and passes strict boolean true
+  assert.equal((await retrieve({ forceRefresh: true })).ok, true);
+  assert.equal(unrelatedReads, unrelatedAfterScan, 'WeakMap cache must avoid scanning unrelated Fiber nodes on repeat polls');
+  assert.ok(pairedReads >= 2);
+  assert.deepEqual(calls, [false, true]);
+
+  // 3) Remote SSH context must not borrow local core.cloudCodeService and keeps nonTransport unavailable error
+  const remote = await retrieve({ remote: true, forceRefresh: true });
+  assert.equal(remote.ok, false);
+  assert.equal(remote.error, 'renderer_quota_summary_unavailable');
+  assert.equal(remote.nonTransport, true);
+
+  // 4) Detaching paired child invalidates WeakMap cache and cleanly falls back to renderer_quota_summary_unavailable
+  lsProvider.child = null;
+  const unavailable = await retrieve();
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.error, 'renderer_quota_summary_unavailable');
+  assert.equal(unavailable.nonTransport, true);
+  assert.deepEqual(calls, [false, true]);
+});
 
 const UNIFIED_GEMINI_POOL = {
   id: 'gemini',
