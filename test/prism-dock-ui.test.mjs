@@ -5045,3 +5045,69 @@ test('Issue #366: dock-tab-ai-profiles defaults timeoutMs to 60000, falls back t
   assert.equal(saveCalls[2].profile.timeoutMs, 60000);
   if (typeof host.__agAiEditorDispose === 'function') host.__agAiEditorDispose();
 });
+
+test('Issue #373: Appearance exposes palette="host" in light mode while preserving lightPreset and search visibility', async () => {
+  const { doc, sandbox } = loadDockScripts([
+    'dock-i18n-cjk.js', 'dock-i18n-latin.js', 'dock-i18n-v2-cjk.js', 'dock-i18n-v2-latin.js',
+    'dock-bridges.js', 'dock-store.js', 'dock-ui-kit.js', 'dock-tab-appearance.js',
+  ]);
+  const bridges = sandbox.__agPrismDockBridges;
+  const appMod = sandbox.__agPrismDockModules.appearance;
+  const patches = [];
+  const state = {
+    lang: 'en',
+    resolvedTheme: 'light',
+    config: { language: 'en', themeOverride: 'light', palette: 'obsidian', lightPreset: 'alabaster' },
+  };
+  const makeCtx = () => ({
+    doc,
+    win: sandbox,
+    lang: 'en',
+    uiKit: sandbox.__agPrismDockUiKit,
+    bridges,
+    el: bridges.createEl(doc),
+    t: bridges.createTranslator(state, { doc, win: sandbox }),
+    state,
+    toast: () => {},
+    showHumanError: () => {},
+    patchConfig: (p) => {
+      Object.assign(state.config, p);
+      patches.push({ ...p });
+      return Promise.resolve({ ok: true });
+    },
+  });
+
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  appMod.render(host, makeCtx());
+
+  const palCtrl = host.querySelector('[data-testid="prism-dock-ctrl-palette"]');
+  const lpCtrl = host.querySelector('[data-testid="prism-dock-ctrl-lightPreset"]');
+  const hostBtn = host.querySelector('[data-testid="prism-dock-palette-host"]');
+  const obsBtn = host.querySelector('[data-testid="prism-dock-palette-obsidian"]');
+  const alabBtn = host.querySelector('[data-testid="prism-dock-lightPreset-alabaster"]');
+  assert.ok(palCtrl, 'light mode must render palette control');
+  assert.ok(lpCtrl, 'light mode must preserve lightPreset control');
+  assert.ok(hostBtn && obsBtn && alabBtn, 'palette host/obsidian and lightPreset buttons must render in light mode');
+  assert.ok(host.querySelector('[data-testid="prism-palette-host-hint"]'), 'host palette hint renders when palette !== host in light mode');
+
+  // Switch to host in light mode, re-render (hint hides), then switch back to obsidian
+  hostBtn.click();
+  await Promise.resolve();
+  assert.deepEqual(patches[0], { palette: 'host' });
+
+  appMod.render(host, makeCtx());
+  assert.equal(host.querySelector('[data-testid="prism-palette-host-hint"]'), null, 'host palette hint must hide when palette === host');
+
+  host.querySelector('[data-testid="prism-dock-palette-obsidian"]').click();
+  await Promise.resolve();
+  assert.deepEqual(patches[1], { palette: 'obsidian' });
+
+  // Search items expose appearance:palette in both light and dark modes
+  const lightSearch = appMod.getSearchItems(makeCtx());
+  assert.equal(lightSearch.some((item) => item.id === 'appearance:palette'), true);
+  state.resolvedTheme = 'dark';
+  state.config.themeOverride = 'dark';
+  const darkSearch = appMod.getSearchItems(makeCtx());
+  assert.equal(darkSearch.some((item) => item.id === 'appearance:palette'), true);
+});
