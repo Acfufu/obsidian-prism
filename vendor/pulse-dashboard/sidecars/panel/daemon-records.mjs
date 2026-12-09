@@ -178,9 +178,10 @@ export function matchLiveDaemonRecords(records, processes, { expectedPorts = [] 
     const proc = procByPid.get(rec.pid);
     if (!proc) continue;
     const procPorts = new Set([proc.Ports].flat().map(Number).filter(validPort));
-    const hasListeningList = procPorts.size > 0;
-    const httpOk = validPort(rec.httpPort) && (!hasListeningList || procPorts.has(rec.httpPort));
-    const httpsOk = validPort(rec.httpsPort) && (!hasListeningList || procPorts.has(rec.httpsPort));
+    const probedPorts = new Set([proc.ProbedPorts].flat().map(Number).filter(validPort));
+    const verifiedPorts = new Set([...procPorts].filter((p) => !probedPorts.has(p)));
+    const httpOk = validPort(rec.httpPort) && verifiedPorts.has(rec.httpPort);
+    const httpsOk = validPort(rec.httpsPort) && verifiedPorts.has(rec.httpsPort);
     if (!httpOk && !httpsOk) continue;
     const port = httpOk ? rec.httpPort : rec.httpsPort;
     const logMatch = (validPort(rec.httpPort) && expSet.has(rec.httpPort)) || (validPort(rec.httpsPort) && expSet.has(rec.httpsPort));

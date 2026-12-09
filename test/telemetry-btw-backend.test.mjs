@@ -15,6 +15,7 @@ import { trajectoryMetrics } from '../vendor/pulse-dashboard/sidecars/panel/metr
 import { safeMetrics, shouldKeepSaved, reconcileMetrics } from '../vendor/pulse-dashboard/sidecars/panel/history.mjs';
 import { AntigravityClient } from '../vendor/pulse-dashboard/sidecars/panel/client.mjs';
 import { TrajectoryReader } from '../vendor/pulse-dashboard/sidecars/panel/trajectory-reader.mjs';
+import { TrajectoryJson } from '../vendor/pulse-dashboard/sidecars/panel/trajectory-json.mjs';
 import { invokeRendererLsRpc } from '../src/daemon/telemetry-scope.mjs';
 import {
   fetchBackendTrajectorySummaries,
@@ -924,4 +925,168 @@ test('ephemeralFork baseline pre-flight early return keeps own step counts + raw
   assert.equal(forced.data.rawTotalSteps, RAW_STEPS);
   assert.equal(forced.data.trajectory.steps.length, 3);
   assert.equal(forced.data.trajectory._forkSliced, true);
+});
+
+test('HTTP direct daemon-json slices /btw ephemeralFork via TrajectoryJson, aligns gmOffset across transports, and heals stale un-sliced disk cache', async (t) => {
+  // 1) TrajectoryJson incremental parser preserves trajectoryType, ephemeralFork, and parentReferences on summaries & trajectory
+  const parseJson = (obj) => {
+    const parser = new TrajectoryJson();
+    parser.write(JSON.stringify(obj));
+    return parser.end();
+  };
+  const parsedSummaries = parseJson({
+    trajectorySummaries: {
+      [BTW_CID_1]: {
+        stepCount: 12,
+        lastModifiedTime: { seconds: 1796500100, nanos: 0 },
+        trajectoryType: 22,
+        ephemeralFork: true,
+        parentReferences: [{ conversationId: MAIN_CID, stepIndex: 9, referenceType: 2, snippet: 'MUST_DROP' }],
+        trajectoryMetadata: {
+          rootConversationId: MAIN_CID,
+          trajectoryType: 22,
+          parentReferences: [{ conversationId: MAIN_CID, stepIndex: 9, referenceType: 2 }],
+          workspaces: [{ workspaceFolderAbsoluteUri: 'file:///C:/repo/demo' }],
+        },
+      },
+    },
+  });
+  const parsedForkSum = parsedSummaries.trajectorySummaries[BTW_CID_1];
+  assert.equal(parsedForkSum.trajectoryType, 22);
+  assert.equal(parsedForkSum.ephemeralFork, true);
+  assert.equal(parsedForkSum.parentReferences.length, 1);
+  assert.equal(parsedForkSum.parentReferences[0].stepIndex, 9);
+  assert.equal(parsedForkSum.parentReferences[0].snippet, undefined);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-btw-daemon-json-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const gmOffsetsSeen = [];
+  let ownSecondTurn = false;
+  const buildDaemonClient = () => ({
+    server: { mode: 'daemon-json', port: 19999 },
+    async call(method, body) {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [MAIN_CID]: {
+              stepCount: 10,
+              lastModifiedTime: { seconds: 1796500050, nanos: 0 },
+              workspaces: [{ workspaceFolderAbsoluteUri: 'file:///C:/repo/demo' }],
+            },
+            [BTW_CID_1]: {
+              stepCount: ownSecondTurn ? 13 : 12,
+              lastModifiedTime: { seconds: ownSecondTurn ? 1796500200 : 1796500100, nanos: 0 },
+              createdTime: { seconds: 1796500080, nanos: 0 },
+              trajectoryType: 22,
+              ephemeralFork: true,
+              parentReferences: [{ conversationId: MAIN_CID, stepIndex: 9, referenceType: 2 }],
+              trajectoryMetadata: {
+                rootConversationId: MAIN_CID,
+                workspaces: [{ workspaceFolderAbsoluteUri: 'file:///C:/repo/demo' }],
+              },
+            },
+          },
+        };
+      }
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+        gmOffsetsSeen.push(Number(body?.generatorMetadataOffset || 0));
+        const gms = [
+          // 2 parent prefix GMs (steps 0..9, must NEVER be billed into fork)
+          { stepIndices: [1], chatModel: { model: 1001, modelDisplayName: 'Gemini 4', usage: { inputTokens: '50000', outputTokens: '5000', apiProvider: 24 } } },
+          { stepIndices: [8], chatModel: { model: 1001, modelDisplayName: 'Gemini 4', usage: { inputTokens: '40000', outputTokens: '4000', apiProvider: 24 } } },
+          // 1st own fork GM (step 10)
+          { stepIndices: [10], chatModel: { model: 1001, modelDisplayName: 'Gemini 4', usage: { inputTokens: '1200', outputTokens: '200', apiProvider: 24 } } },
+        ];
+        if (ownSecondTurn) {
+          gms.push({ stepIndices: [12], chatModel: { model: 1001, modelDisplayName: 'Gemini 4', usage: { inputTokens: '800', outputTokens: '150', apiProvider: 24 } } });
+        }
+        return {
+          numTotalSteps: ownSecondTurn ? 13 : 12,
+          numTotalGeneratorMetadata: gms.length,
+          generatorMetadata: gms.slice(Number(body?.generatorMetadataOffset || 0)),
+        };
+      }
+      return {};
+    },
+  });
+
+  const cacheFile = path.join(tmpDir, 'usage-cache.json');
+  const makeTel = () => {
+    const tel = {
+      _rootDir: ROOT,
+      _usageCacheFile: cacheFile,
+      _backendSummariesCache: new Map(),
+      _usageDiskCache: null,
+      _discoveredSubagents: new Map(),
+      _getSessions: () => new Map(),
+      ensureLsClient: async () => buildDaemonClient(),
+    };
+    loadUsageDiskCache(tel);
+    return tel;
+  };
+
+  // Seed a stale pre-fix un-sliced disk cache entry (polluted with 20 parent calls & no forkSliced flag)
+  const telSeed = makeTel();
+  const scopeBucket = telSeed._usageDiskCache.get('local') || new Map();
+  scopeBucket.set(BTW_CID_1.toLowerCase(), {
+    stepCount: 2,
+    lastModifiedSec: 1796500100,
+    wsResolved: 1,
+    record: {
+      cascadeId: BTW_CID_1,
+      stepCount: 2,
+      lastModifiedSec: 1796500100,
+      calls: 20,
+      subagent: true,
+      parentId: MAIN_CID,
+      days: { '2026-12-09': { calls: 20, input: 90000, output: 9000, cacheRead: 0, cacheWrite: 0, total: 99000, hours: {}, models: {} } },
+    },
+  });
+  telSeed._usageDiskCache.set('local', scopeBucket);
+  telSeed._usageCacheDirty = true;
+  flushUsageDiskCache(telSeed);
+
+  // 2) list-summaries must withhold the un-sliced poisoned cache entry, and fetch-batch must self-heal once on daemon-json
+  const tel = makeTel();
+  const listRes = await fetchUsageRollupBatch(tel, [], { action: 'list-summaries', scopeKey: 'local' });
+  assert.equal(listRes.records.some((r) => r.id === BTW_CID_1), false, 'stale un-sliced fork cache entry must not flash in list-summaries');
+  const forkSummary = listRes.summaries.find((s) => s.id === BTW_CID_1);
+  assert.equal(forkSummary.isFork, true);
+  assert.equal(forkSummary.forkBase, 10);
+  assert.equal(forkSummary.stepCount, 2);
+  assert.equal(forkSummary.subagent, false);
+
+  const batch1 = await fetchUsageRollupBatch(tel, [{ id: BTW_CID_1, gmOffset: 1 }], { scopeKey: 'local' });
+  assert.equal(batch1.records.length, 1);
+  const rec1 = batch1.records[0];
+  assert.equal(rec1.mode, 'full', 'stale un-sliced fork cache must trigger full recompute even when gmOffset > 0');
+  assert.equal(rec1.subagent, false);
+  assert.equal(rec1.parentId, undefined);
+  assert.equal(rec1.record.calls, 1, 'parent prefix GMs must be excluded on HTTP direct daemon-json');
+  assert.equal(rec1.record.gmCount, 1, 'gmCount must track own sliced GM count for cross-transport gmOffset parity');
+  assert.equal(rec1.record.stepCount, 2);
+  assert.equal(gmOffsetsSeen[0], 0, 'daemon-json fork recompute must start at offset 0');
+  flushUsageDiskCache(tel);
+
+  // Subsequent reload sees forkSliced: 1 cache entry and hits without re-fetching
+  const telReload = makeTel();
+  const cacheHitRes = await fetchUsageRollupBatch(telReload, [{ id: BTW_CID_1, stepCount: 2, lastModifiedSec: 1796500100 }], { scopeKey: 'local' });
+  assert.equal(cacheHitRes.records[0].mode, 'full');
+  assert.equal(cacheHitRes.records[0].record.calls, 1);
+  assert.equal(gmOffsetsSeen.length, 1, 'healed fork cache must satisfy matching reload cleanly');
+
+  // 3) Transport switch with canonical gmOffset=1 (from renderer-proxy) fetches from offset 0 internally & returns only 2nd own GM delta
+  ownSecondTurn = true;
+  telReload._backendSummariesCache.clear();
+  const deltaRes = await fetchUsageRollupBatch(telReload, [{ id: BTW_CID_1, gmOffset: 1 }], { scopeKey: 'local' });
+  assert.equal(deltaRes.records[0].mode, 'delta');
+  assert.equal(deltaRes.records[0].gmCount, 2);
+  assert.equal(deltaRes.records[0].stepCount, 3);
+  assert.equal(deltaRes.records[0].subagent, false);
+  assert.equal(deltaRes.records[0].delta.calls, 1, 'delta must only include the 2nd own fork GM');
+  assert.equal(deltaRes.records[0].delta.days['2026-12-06']?.total || Object.values(deltaRes.records[0].delta.days)[0].total, 950);
+  const mergedCached = telReload._usageDiskCache.get('local').get(BTW_CID_1.toLowerCase());
+  assert.equal(mergedCached.forkSliced, 1);
+  assert.equal(mergedCached.record.calls, 2);
 });

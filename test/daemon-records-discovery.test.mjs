@@ -13,7 +13,7 @@ import {
   selectDaemonDirectServer,
   isEndpointLossError,
 } from '../vendor/pulse-dashboard/sidecars/panel/daemon-records.mjs';
-import { discoverServers } from '../vendor/pulse-dashboard/sidecars/panel/discovery.mjs';
+import { discoverServers, discoverWindowsPorts, discoverProcesses } from '../vendor/pulse-dashboard/sidecars/panel/discovery.mjs';
 import { AntigravityClient } from '../vendor/pulse-dashboard/sidecars/panel/client.mjs';
 
 test('parseDaemonJsonRecord & readDaemonJsonRecords validate schema, limits, and newest mtime order', async (t) => {
@@ -192,4 +192,47 @@ test('AntigravityClient direct daemon/*.json discovery, 401 cooldown-guarded sin
   assert.equal(isEndpointLossError({ code: 'ETIMEDOUT' }), true);
   assert.equal(isEndpointLossError(new Error('fetch failed')), true);
   assert.equal(isEndpointLossError(new Error('exceeded limit')), false);
+});
+
+test('discoverWindowsPorts skips ports owned by other PIDs and matchLiveDaemonRecords rejects unverified or probed-only ports', async () => {
+  // 1) Port owned by unrelated PID 9999 in netstat must NEVER be probed for PID 2001
+  const probedPorts = [];
+  const netstatForeignOwner = [
+    '  TCP    127.0.0.1:6123         0.0.0.0:0              LISTENING       9999',
+  ].join('\n');
+  const foreignResult = await discoverWindowsPorts([2001], {
+    expectedPorts: new Map([[2001, [6123]]]),
+    preloadedNetstatStdout: netstatForeignOwner,
+    probe: async (port) => {
+      probedPorts.push(port);
+      return true;
+    },
+  });
+  assert.deepEqual(probedPorts, [], 'must not probe expected port already owned by another PID');
+  assert.deepEqual(foreignResult.get(2001) || [], [], 'must not attribute another PID port to candidate PID');
+
+  // 2) TUN State-0 unowned port probe succeeds for discovery, but sets ProbedPorts so daemon/*.json auth rejects it
+  const procs = await discoverProcesses({
+    platform: 'win32',
+    expectedPorts: [6124],
+    run: async (cmd) => {
+      if (String(cmd).toLowerCase().includes('tasklist')) {
+        return { stdout: '"language_server_windows_x64.exe","2001","Console","1","100,000 K"\n' };
+      }
+      return { stdout: '' };
+    },
+    probe: async (port) => port === 6124,
+  });
+  assert.equal(procs.length, 1);
+  assert.deepEqual(procs[0].Ports, [6124]);
+  assert.deepEqual(procs[0].ProbedPorts, [6124]);
+
+  const records = [{ file: 'ls_2001.json', pid: 2001, httpPort: 6124, httpsPort: 6125, csrfToken: 'secret-csrf', mtimeMs: 1000 }];
+  assert.deepEqual(matchLiveDaemonRecords(records, procs), [], 'probed-only port must not match daemon/*.json');
+  assert.deepEqual(
+    matchLiveDaemonRecords(records, [{ ProcessId: 2001, CommandLine: 'language_server.exe --standalone', Ports: [] }]),
+    [],
+    'empty Ports list must not match daemon/*.json without OS listening port ownership'
+  );
+  assert.equal(selectDaemonDirectServer({ matched: [] }), null);
 });

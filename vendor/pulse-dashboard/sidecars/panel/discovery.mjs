@@ -206,7 +206,15 @@ export async function discoverWindowsPorts(pids, { run = exec, expectedPorts = n
       ? preloadedNetstatStdout
       : (await run('netstat.exe', ['-ano', '-p', 'tcp'], { windowsHide: true, timeout: 4000, maxBuffer: 4194304 }).catch(() => ({ stdout: '' }))).stdout;
   const snapshot = netstatSnapshot(stdout);
+  const portOwners = new Map();
+  for (const [ownerPid, ownerPorts] of snapshot.ports) {
+    for (const p of ownerPorts) {
+      if (!portOwners.has(p)) portOwners.set(p, new Set());
+      portOwners.get(p).add(ownerPid);
+    }
+  }
   const ports = new Map([...snapshot.ports].filter(([pid]) => wanted.has(pid)));
+  const probedPorts = new Map();
   const missing = [...wanted].filter(pid => {
     const found = ports.get(pid) || [], expected = preferred.get(pid);
     if (expected !== undefined) return !found.includes(expected);
@@ -220,15 +228,19 @@ export async function discoverWindowsPorts(pids, { run = exec, expectedPorts = n
   for (const pid of missing) {
     if (probed >= 4) break;
     const expected = preferred.get(pid);
-    if (!validPort(expected) || ports.get(pid)?.includes(expected)) continue;
+    const owners = validPort(expected) ? portOwners.get(expected) : null;
+    if (!validPort(expected) || ports.get(pid)?.includes(expected) || (owners && !owners.has(pid))) continue;
     const timeoutMs = Math.min(400, Math.floor(deadline - performance.now()));
     if (timeoutMs <= 0) break;
     probed += 1;
     if (await boundedProbe(probe, expected, timeoutMs)) {
       if (!ports.has(pid)) ports.set(pid, []);
       if (!ports.get(pid).includes(expected)) ports.get(pid).push(expected);
+      if (!probedPorts.has(pid)) probedPorts.set(pid, []);
+      if (!probedPorts.get(pid).includes(expected)) probedPorts.get(pid).push(expected);
     }
   }
+  if (probedPorts.size) ports.probedPorts = probedPorts;
   return ports;
 }
 
@@ -327,7 +339,15 @@ export async function discoverProcesses({ platform = process.platform, run = exe
       candidates.map((row) => row.ProcessId),
       { run, expectedPorts: expMap, probe, preloadedNetstatStdout: netOut || null }
     );
-    return candidates.map((row) => ({ ...row, Ports: ports.get(row.ProcessId) || [], HubPort: extractHubPort(row.CommandLine) }));
+    return candidates.map((row) => {
+      const probed = ports.probedPorts?.get(row.ProcessId) || [];
+      return {
+        ...row,
+        Ports: ports.get(row.ProcessId) || [],
+        ...(probed.length ? { ProbedPorts: probed } : {}),
+        HubPort: extractHubPort(row.CommandLine),
+      };
+    });
   }
 
   if (platform === 'darwin') {

@@ -97,11 +97,18 @@ export function normalizeParentReferences(rawRefs) {
 }
 
 export function resolveForkBase(traj, selfId, rawStepsLen) {
-  if (!traj || traj._forkSliced === true || !Array.isArray(traj.parentReferences) || !rawStepsLen) return 0;
+  if (!traj || traj._forkSliced === true || !rawStepsLen) return 0;
+  const tm = isObj(traj.trajectoryMetadata) ? traj.trajectoryMetadata : isObj(traj.metadata) ? traj.metadata : null;
+  const refs = Array.isArray(traj.parentReferences)
+    ? traj.parentReferences
+    : Array.isArray(tm?.parentReferences)
+      ? tm.parentReferences
+      : null;
+  if (!refs) return 0;
   const self = String(selfId || '').trim().toLowerCase();
-  const isForkType = optNonNegInt(traj.trajectoryType) === 22;
+  const isForkType = optNonNegInt(traj.trajectoryType) === 22 || optNonNegInt(tm?.trajectoryType) === 22;
   let forkStepIdx = -1;
-  for (const r of traj.parentReferences) {
+  for (const r of refs) {
     const rCid = trimGuid(r?.conversationId);
     if (!rCid || rCid === self) continue;
     const si = optNonNegInt(r.stepIndex);
@@ -110,6 +117,39 @@ export function resolveForkBase(traj, selfId, rawStepsLen) {
     }
   }
   return forkStepIdx >= 0 ? Math.min(rawStepsLen, forkStepIdx + 1) : 0;
+}
+
+function keepForkGeneratorMetadata(rawIdx, csm, forkBase, forkCreatedSec) {
+  if (forkBase <= 0) return true;
+  if (rawIdx.length > 0) return rawIdx.some((idx) => idx >= forkBase);
+  return forkCreatedSec > 0 && protoTsSec(csm?.createdAt) >= forkCreatedSec;
+}
+
+export function sliceOwnGeneratorMetadata(rawGms, forkBase, forkCreatedSec = 0) {
+  if (!Array.isArray(rawGms)) return [];
+  const out = [];
+  for (const g of rawGms) {
+    if (!isObj(g)) continue;
+    if (forkBase <= 0) {
+      out.push(g);
+      continue;
+    }
+    const cm = g.chatModel || (g.metadata?.case === 'chatModel' ? g.metadata.value : null);
+    const csm = isObj(cm?.chatStartMetadata) ? cm.chatStartMetadata : null;
+    const rawIdx = Array.isArray(g.stepIndices) ? g.stepIndices.map(Number).filter((idx) => Number.isInteger(idx) && idx >= 0) : [];
+    if (!keepForkGeneratorMetadata(rawIdx, csm, forkBase, forkCreatedSec)) continue;
+    const stepIndices = rawIdx.filter((idx) => idx >= forkBase).map((idx) => idx - forkBase);
+    const rawStartIdx = optNonNegInt(csm?.startStepIndex);
+    const rebasedStart = rawStartIdx !== undefined ? (rawStartIdx >= forkBase ? rawStartIdx - forkBase : 0) : undefined;
+    if (rebasedStart !== undefined && cm && csm) {
+      const nextCsm = { ...csm, startStepIndex: rebasedStart };
+      const nextCm = { ...cm, chatStartMetadata: nextCsm };
+      out.push(g.chatModel ? { ...g, stepIndices, chatModel: nextCm } : { ...g, stepIndices, metadata: { ...g.metadata, value: nextCm } });
+    } else {
+      out.push({ ...g, stepIndices });
+    }
+  }
+  return out;
 }
 
 export function rebaseForkContext({ forkBase, contextWindowUsage, compactedAtStepIndices, hasOwnGms, preForkCw }) {
@@ -214,8 +254,7 @@ export function normalizeGeneratorMetadataList(rawGms, forkBase, forkCreatedSec,
     const rawIdx = Array.isArray(g.stepIndices) ? g.stepIndices.map(Number).filter((idx) => Number.isInteger(idx) && idx >= 0) : [];
     let stepIndices = rawIdx;
     if (forkBase > 0) {
-      const keep = rawIdx.length > 0 ? rawIdx.some((idx) => idx >= forkBase) : forkCreatedSec > 0 && protoTsSec(csm?.createdAt) >= forkCreatedSec;
-      if (!keep) {
+      if (!keepForkGeneratorMetadata(rawIdx, csm, forkBase, forkCreatedSec)) {
         const est = cw ? optNonNegInt(cw.estimatedTokensUsed ?? cw.tokenBreakdown?.totalTokens) : undefined;
         const mx = cw ? optNonNegInt(cw.maxContextTokens) : undefined;
         if (est !== undefined) preForkCw = { est, mx: mx > 0 ? mx : undefined };
