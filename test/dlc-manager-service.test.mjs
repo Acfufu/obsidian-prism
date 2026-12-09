@@ -1081,7 +1081,16 @@ test('periodic-keyboard-3d manifest embeds GPL-3.0 + RMvdesi/prism-periodic-cons
     releaseYml.indexOf('Build unsigned obsidian-prism-wgc-bridge.exe')
   );
   assert.equal(/if:\s*\$\{\{\s*vars\.SIGNPATH_ENABLED\s*==\s*'true'\s*\}\}/.test(preflightBlock), false, 'SignPath Preflight must not be gated off when SIGNPATH_ENABLED is unset');
-  assert.ok(preflightBlock.includes("$enabled -ne 'true'") && preflightBlock.includes('if ($isStable)'), 'SignPath Preflight must enforce SIGNPATH_ENABLED == true on stable tags');
+  assert.ok(
+    preflightBlock.includes("$enabled -ne 'true'") &&
+      preflightBlock.includes("$enabled -eq 'false'") &&
+      preflightBlock.includes('if ($isStable)') &&
+      preflightBlock.includes("eq 'test-signing'"),
+    'SignPath Preflight must fail closed on unset/invalid SIGNPATH_ENABLED or test-signing while permitting explicit SIGNPATH_ENABLED=false'
+  );
+  const wgcTrustIdx = releaseYml.indexOf('id: wgc-trust');
+  const wgcTrustBlock = releaseYml.slice(wgcTrustIdx - 80, wgcTrustIdx + 120);
+  assert.equal(/if:\s*\$\{\{\s*vars\.SIGNPATH_ENABLED\s*==\s*'true'\s*\}\}/.test(wgcTrustBlock), false, 'wgc-trust registration must run for both signed and explicit-unsigned release builds');
 });
 
 test('PERIODIC_3D_TRUSTED_FILES supports multi-version SHA-256 whitelist and rejects tampered digests', () => {
