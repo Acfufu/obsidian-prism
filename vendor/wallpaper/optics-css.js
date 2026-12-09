@@ -198,11 +198,11 @@
     // Scrollbars & Settings range sliders
     `${WP_7}{& [data-testid="overlay-scrollbar"]{background:#0000!important}& :is([data-testid="overlay-scrollbar-thumb"],[data-testid="vertical-scrollbar-thumb"],[data-testid="horizontal-scrollbar-thumb"]){background:var(--ag-prism-wp-divider,#ffffff29)!important}& :is([data-testid="overlay-scrollbar"]:hover [data-testid="overlay-scrollbar-thumb"],[data-testid="overlay-scrollbar"][data-expanded="true"] [data-testid="overlay-scrollbar-thumb"],[data-testid="vertical-scrollbar-thumb"]:hover,[data-testid="horizontal-scrollbar-thumb"]:hover){background:var(--ag-prism-wp-border-strong,#ffffff42)!important}}`,
     `${WP_1}{& ::-webkit-scrollbar-track{background:#0000!important}& ::-webkit-scrollbar-thumb{background:var(--ag-prism-wp-divider,#ffffff29)!important}& ::-webkit-scrollbar-thumb:hover{background:var(--ag-prism-wp-border-strong,#ffffff42)!important}}`,
-    '.ag-prism-wp-sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px 18px;padding-top:2px;width:100%}',
-    '.ag-prism-wp-slider-item{display:flex;flex-direction:column;gap:5px;min-width:0}',
-    '.ag-prism-wp-slider-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted-foreground)}',
-    '.ag-prism-wp-slider-val{font-family:var(--ag-cs-mono-stack,ui-monospace,monospace);font-size:11px;font-variant-numeric:tabular-nums;color:var(--foreground);font-weight:500;padding:1px 6px;border-radius:5px;background:var(--ag-cs-pill-bg,#8080801a);border:1px solid var(--ag-cs-border-1,#8080802e)}',
-    '.ag-prism-wp-range{width:100%;margin:0;accent-color:var(--primary,#669DF6);cursor:pointer;height:18px}',
+    '.ag-prism-wp-sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px 18px;padding-top:2px;width:100%;}',
+    '.ag-prism-wp-slider-item{display:flex;flex-direction:column;gap:5px;min-width:0;}',
+    '.ag-prism-wp-slider-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted-foreground);}',
+    '.ag-prism-wp-slider-val{font-family:var(--ag-cs-mono-stack,ui-monospace,monospace);font-size:11px;font-variant-numeric:tabular-nums;color:var(--foreground);font-weight:500;padding:1px 6px;border-radius:5px;background:var(--ag-cs-pill-bg,rgba(128,128,128,0.10));border:1px solid var(--ag-cs-border-1,rgba(128,128,128,0.18));}',
+    '.ag-prism-wp-range{width:100%;margin:0;accent-color:var(--primary,#669DF6);cursor:pointer;height:18px;}',
   ];
 
   const STAGE_RULES = Array.isArray(stagesMod && stagesMod.STAGE_CSS_RULES) ? stagesMod.STAGE_CSS_RULES : [];
