@@ -617,7 +617,7 @@
         return new Promise((resolve) => {
           if (PD.size >= mx(8, IS.size * 3)) { onS?.(); resolve(fb()); return; }
           const id = ++reqSeq, cold = iCd(cid) && !isPoll;
-          const timer = later(() => {
+          const timer = setTimeout(() => {
             if (cid) lruSet(LT, id, { cid, at: now() }, 16);
             PD.delete(id); onS?.(); resolve(fb());
           }, cold ? 16000 : si.force || si.quotaRefresh ? 10000 : 4500);
@@ -644,7 +644,7 @@
           return new Promise((r) => {
             let d = 0, tm = null;
             const fin = (v, dl) => { if (d) return; d = 1; clrT(tm); if (dl && sf.get(hk) === h) sf.delete(hk); r(v || gFb(cid, scN)); };
-            tm = later(() => fin(0, 1), iCd(cid) && !mA ? 16500 : 4600);
+            tm = setTimeout(() => fin(0, 1), iCd(cid) && !mA ? 16500 : 4600);
             Promise.resolve(h).then((v) => fin(v, !v), () => fin(0, 1));
           });
         }

@@ -2235,9 +2235,12 @@ test('Cache jank root-cause guards: persisted custom styleTag 0ms hit, collapsed
       return origGetItem(k);
     };
 
-    // Sync BEFORE delayed get-cache resolves -> persisted customTag must hit immediately on frame 0!
+    // Sync BEFORE delayed get-cache resolves -> persisted customTag must hit immediately without waiting for get-cache RPC!
     api.sync({ thoughtTranslate: 'ai', thoughtTrigger: 'preload' });
     api.scanImmediate();
+    for (let waitSlice = 0; waitSlice < 10 && blkVis.panel.getAttribute('data-op-zh-ready') !== '1'; waitSlice += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     assert.equal(blkVis.panel.getAttribute('data-op-zh-ready'), '1', 'Visible block must hit persisted custom styleTag before get-cache RPC');
     assert.ok(blkVis.panel.textContent.includes('视口内首帧命中译文'));

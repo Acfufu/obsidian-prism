@@ -325,6 +325,7 @@ jobs:
               --target "${COMMIT_SHA}" \
               --title "Obsidian Prism ${TAG_NAME}" \
               --notes-file release-notes.md \
+              --draft=false \
               "${PRERELEASE_EDIT_ARGS[@]}"
           else
             gh release create "${TAG_NAME}" \
