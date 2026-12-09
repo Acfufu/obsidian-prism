@@ -409,3 +409,36 @@ export async function discoverServers({
   const matched = matchLiveDaemonRecords(daemonRecords, localProcs, { expectedPorts: mergedExpected });
   return { processes: localProcs, daemonRecords, matched };
 }
+
+export function serverFromEnv(env = process.env, failedEndpoint = '') {
+  if (!env || typeof env !== 'object') return null;
+  const rawAddr = typeof env.ANTIGRAVITY_LS_ADDRESS === 'string' ? env.ANTIGRAVITY_LS_ADDRESS.trim() : '';
+  const csrf = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : '';
+  if (!rawAddr || !csrf || csrf.length > 512 || /[\r\n\0]/.test(csrf)) return null;
+  const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawAddr) ? rawAddr : `http://${rawAddr}`;
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:') return null;
+  if (parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]') return null;
+  const port = Number(parsed.port);
+  if (!validPort(port)) return null;
+  if (failedEndpoint && `${port}:${csrf}` === failedEndpoint) return null;
+  return { port, csrf, pid: process.pid, mode: 'env' };
+}
+
+export function resolveEnvServer(env, slot, prevServer, force, nowTs) {
+  if (force && prevServer?.mode === 'env') {
+    slot._envFailedEndpoint = `${prevServer.port}:${prevServer.csrf}`;
+  }
+  const envServer = serverFromEnv(env, slot?._envFailedEndpoint || '');
+  if (!envServer) return null;
+  slot.server = envServer;
+  slot.discoveredAt = nowTs;
+  return envServer;
+}

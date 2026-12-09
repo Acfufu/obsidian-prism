@@ -181,6 +181,7 @@ export function normalizeRendererUserStatus(raw) {
           ? {
               remainingFraction: cfg.quotaInfo.remainingFraction,
               resetTime: protoTimestampToIso(cfg.quotaInfo.resetTime),
+              ...(typeof cfg.quotaInfo.window === 'string' && cfg.quotaInfo.window ? { window: cfg.quotaInfo.window } : {}),
             }
           : undefined,
       }))

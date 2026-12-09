@@ -5,7 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { request, Agent as HttpAgent } from 'node:http';
 import { setImmediate as yieldStream } from 'node:timers/promises';
 import { platformPaths } from '../../compat/platform.mjs';
-import { discoverProcesses, httpLogPorts, extractHubPort } from './discovery.mjs';
+import { discoverProcesses, httpLogPorts, extractHubPort, resolveEnvServer } from './discovery.mjs';
 import { readDaemonJsonRecords, resolveDaemonProcesses, resolveCsrfTokenChain, isEndpointLossError } from './daemon-records.mjs';
 import { TrajectoryJson } from './trajectory-json.mjs';
 import { TrajectoryReader } from './trajectory-reader.mjs';
@@ -86,10 +86,11 @@ export function serverFromDiscovery(log, processes) {
 }
 
 export class AntigravityClient {
-  constructor({ paths = platformPaths, readLog = readFile, logStat = stat, processes = discoverProcesses, readDaemonRecords = readDaemonJsonRecords, env = process.env, now = Date.now, onRpc = null, cdpPort = null, debugPort = null, rendererRpc = null, scopeResolver = null, quotaGuard = null } = {}) {
+  constructor({ paths = platformPaths, readLog = readFile, logStat = stat, processes = discoverProcesses, readDaemonRecords = readDaemonJsonRecords, env = undefined, now = Date.now, onRpc = null, cdpPort = null, debugPort = null, rendererRpc = null, scopeResolver = null, quotaGuard = null } = {}) {
     this.paths = paths; this.readLog = readLog; this.logStat = logStat; this.processes = processes;
     this.readDaemonRecords = readDaemonRecords; this._customDaemonReader = readDaemonRecords !== readDaemonJsonRecords;
-    this.env = env; this.now = now; this.onRpc = onRpc;
+    this.env = env !== undefined ? env : (processes === discoverProcesses && readLog === readFile ? process.env : null);
+    this.now = now; this.onRpc = onRpc;
     this.cdpPort = cdpPort ?? debugPort ?? null;
     this.rendererRpc = typeof rendererRpc === 'function' ? rendererRpc : null;
     this.scopeResolver = typeof scopeResolver === 'function' ? scopeResolver : null;
@@ -195,6 +196,8 @@ export class AntigravityClient {
     }
     // 120s TTL 到期后优先用轻量 Probe 复用既有 renderer-proxy，满 15m 再重扫 OS 进程表
     const nowTs = this.now();
+    const envServer = resolveEnvServer(this.env, slot, prevServer, force, nowTs);
+    if (envServer) return envServer;
     if (!force && prevServer?.mode === 'renderer-proxy' && typeof this.rendererRpc === 'function' && (slot._proxyCdpPort ?? null) === (cdpPort ?? null) && slot._lastOsDiscoveryAt > 0 && nowTs - slot._lastOsDiscoveryAt < 900000) {
       try {
         const probe = await this.rendererRpc('Probe', {});

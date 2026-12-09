@@ -670,7 +670,11 @@ const execWithLs = async (activeLs, retry = false) => {
               label: c && c.label,
               modelId: c && c.modelId,
               modelOrAlias: c && c.modelOrAlias ? (c.modelOrAlias.choice ? { choice: { case: c.modelOrAlias.choice.case, value: choiceVal(c.modelOrAlias.choice.value) } } : c.modelOrAlias.model !== undefined ? { model: choiceVal(c.modelOrAlias.model) } : undefined) : undefined,
-              quotaInfo: c && c.quotaInfo ? { remainingFraction: c.quotaInfo.remainingFraction, resetTime: ts(c.quotaInfo.resetTime) } : undefined,
+              quotaInfo: c && c.quotaInfo ? {
+                remainingFraction: c.quotaInfo.remainingFraction,
+                resetTime: ts(c.quotaInfo.resetTime),
+                ...(typeof c.quotaInfo.window === 'string' && c.quotaInfo.window ? { window: c.quotaInfo.window } : {}),
+              } : undefined,
             })),
           },
         },
@@ -678,10 +682,15 @@ const execWithLs = async (activeLs, retry = false) => {
     };
   }
   if (params.method === 'RetrieveUserQuotaSummary') {
-    if (typeof activeLs?.retrieveUserQuotaSummary !== 'function') {
+    const quotaFn = typeof activeLs?.retrieveUserQuotaSummary === 'function'
+      ? (req) => activeLs.retrieveUserQuotaSummary(req)
+      : (activeLs?.cloudCodeService && typeof activeLs.cloudCodeService.retrieveUserQuotaSummary === 'function'
+        ? (req) => activeLs.cloudCodeService.retrieveUserQuotaSummary(req)
+        : null);
+    if (!quotaFn) {
       return { ok: false, error: 'renderer_quota_summary_unavailable', nonTransport: true };
     }
-    const r = await activeLs.retrieveUserQuotaSummary(!retry && params.forceRefresh ? { forceRefresh: true } : {});
+    const r = await quotaFn(!retry && params.forceRefresh ? { forceRefresh: true } : {});
     const root = (r && r.response) || r || {};
     const groups = Array.isArray(root.groups) ? root.groups.map((g) => ({
       displayName: g && g.displayName,

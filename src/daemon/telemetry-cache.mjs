@@ -268,11 +268,18 @@ export async function ensureMetricsCollector(tel, entry = null) {
       ? await RPC_ROUTE_STORAGE.run({ owner: tel, preferredEntry: entry, scopeKey: 'local' }, () => activeStore.snapshot(snapParams))
       : await activeStore.snapshot(snapParams);
     if (isIsolatedCall && !activeStore.owned()) throw new Error('renderer_document_replaced');
-    if (isIsolatedCall && scopeKey === 'local' && entry && entry._usageScopeVerified !== true && base?.connection === 'live' && resolveUsageScopeKey({ entry }) === 'local') {
+    if (isIsolatedCall && scopeKey === 'local' && entry && entry._usageScopeVerified !== true && (base?.connection === 'live' || base?.connection === 'degraded') && resolveUsageScopeKey({ entry }) === 'local') {
       const ids = [safeId, ...(Array.isArray(base?.conversations) ? base.conversations.slice(0, 8).map((c) => c?.id) : [])];
       if (await hasAnyLocalConversationFile(ids, tel._localConversationHomeDir || os.homedir())) {
         entry._usageScopeVerified = true;
         disposeEntryMetrics(tel, entry);
+        if (base?.connection === 'degraded') {
+          const localMetrics = await ensureMetricsCollector(tel, entry).catch(() => null);
+          if (localMetrics) {
+            const upgraded = await localMetrics(input).catch(() => null);
+            if (upgraded && upgraded.connection === 'live') return upgraded;
+          }
+        }
       }
     }
     let usageSnap = null;

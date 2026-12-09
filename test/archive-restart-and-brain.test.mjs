@@ -32,8 +32,11 @@ import {
   safeMoveBrainDirSync,
   computeMemoryPressureReport,
   parseDarwinVmStatAvailableMb,
+  parseDarwinMemoryPressureFreePct,
+  parseDarwinPressureLevel,
   parseLinuxMeminfoAvailableMb,
   getAvailableOsMemoryMbAsync,
+  probeOsMemoryStatusAsync,
   collectStorageHealthExtrasAsync,
 } from '../sidecars/daemon/brain-archive.mjs';
 import { DaemonLoop } from '../src/daemon/daemon-loop.mjs';
@@ -1998,6 +2001,132 @@ test('PR #333: getAvailableOsMemoryMbAsync & collectStorageHealthExtrasAsync pro
   assert.equal(criticalMac.osFreeMb, 1024);
   assert.equal(criticalMac.memoryPressureLevel, 3);
   assert.ok(criticalMac.pressureReasons.includes('os-free-critical'));
+});
+
+test('macOS memory_pressure + kernel pressure level and idle-guard suppression prevent false-positive Level 1 banners', async () => {
+  const mib = 1048576;
+
+  // 1) Pure parsers for Darwin memory_pressure, sysctl pressure level, and vm_stat purgeable pages
+  assert.equal(
+    parseDarwinMemoryPressureFreePct('The system has 17179869184 (1048576 pages with a page size of 16384).\nSystem-wide memory free percentage: 49%\n'),
+    49,
+  );
+  assert.equal(parseDarwinMemoryPressureFreePct('malformed'), null);
+  assert.equal(parseDarwinPressureLevel('1\n'), 1);
+  assert.equal(parseDarwinPressureLevel('2\n'), 2);
+  assert.equal(parseDarwinPressureLevel('4\n'), 4);
+  assert.equal(parseDarwinPressureLevel('99\n'), null);
+  assert.equal(
+    parseDarwinVmStatAvailableMb('page size of 16384 bytes\nPages free: 4096.\nPages inactive: 4096.\nPages purgeable: 4096.\n'),
+    192,
+  );
+
+  // 2) probeOsMemoryStatusAsync uses memory_pressure -Q + sysctl on Darwin and falls back cleanly to vm_stat
+  const liveLikeMac = await probeOsMemoryStatusAsync({
+    platform: 'darwin',
+    totalmemFn: () => 16384 * mib,
+    freememFn: () => 100 * mib,
+    execFileAsync: async (file) => {
+      if (file === 'memory_pressure') return 'System-wide memory free percentage: 50%\n';
+      if (file === 'sysctl') return '1\n';
+      throw new Error(`unexpected cmd: ${file}`);
+    },
+  });
+  assert.equal(liveLikeMac.availableMb, 8192);
+  assert.equal(liveLikeMac.osPressureLevel, 1);
+
+  const fallbackMac = await probeOsMemoryStatusAsync({
+    platform: 'darwin',
+    totalmemFn: () => 16384 * mib,
+    freememFn: () => 100 * mib,
+    execFileAsync: async (file) => {
+      if (file === 'memory_pressure') throw new Error('ENOENT');
+      if (file === 'sysctl') return '1\n';
+      if (file === 'vm_stat') return 'page size of 16384 bytes\nPages free: 65536.\nPages inactive: 131072.\nPages purgeable: 65536.\n';
+      throw new Error(`unexpected cmd: ${file}`);
+    },
+  });
+  assert.equal(fallbackMac.availableMb, 4096);
+  assert.equal(fallbackMac.osPressureLevel, 1);
+
+  // 3) computeMemoryPressureReport honors Darwin kernel pressure level and proportional 8GB thresholds
+  assert.equal(
+    computeMemoryPressureReport({ totalMb: 413, brainMb: 349, lsMemoryMb: 100, osFreeMb: 3700, osTotalMb: 16384, osPressureLevel: 1 }).memoryPressureLevel,
+    0,
+  );
+  assert.equal(
+    computeMemoryPressureReport({ totalMb: 413, brainMb: 349, lsMemoryMb: 100, osFreeMb: 3700, osTotalMb: 16384, osPressureLevel: 2 }).memoryPressureLevel,
+    2,
+  );
+  assert.equal(
+    computeMemoryPressureReport({ totalMb: 413, brainMb: 349, lsMemoryMb: 100, osFreeMb: 3700, osTotalMb: 16384, osPressureLevel: 4 }).memoryPressureLevel,
+    3,
+  );
+  assert.equal(
+    computeMemoryPressureReport({ totalMb: 413, brainMb: 349, lsMemoryMb: 100, osFreeMb: 3500, osTotalMb: 8192 }).memoryPressureLevel,
+    0,
+  );
+
+  // 4) checkStorageGuardAndNotify suppresses archive banner when DB/brain/LS are healthy, 0 subagents archivable, and only os-free-low fires
+  const tmpRoot = mkTmp('prism-sg-mild-os-low-');
+  try {
+    const convDir = path.join(tmpRoot, 'conversations');
+    const archiveDir = path.join(tmpRoot, 'archive');
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const mainId = makeGuid(912);
+    fs.writeFileSync(path.join(convDir, `${mainId}.db`), 'main-ok');
+    const daemon = new PrismDaemon({
+      rootDir: ROOT,
+      storageGuardStatePath: path.join(tmpRoot, 'sg-state.json'),
+      enableStorageGuardTimer: false,
+      enableAutoUpdateTimer: false,
+      silent: true,
+    });
+    daemon.sessions.set('ws://local-mild', {
+      scopeKey: 'local',
+      session: {
+        closed: false,
+        send: async () => ({ result: { value: { mounted: true } } }),
+        evaluate: async () => ({ dismissed: true }),
+      },
+    });
+    const mildRes = await daemon._checkStorageGuardAndNotify({
+      convDir,
+      archiveDir,
+      brainMb: 349,
+      brainCount: 12,
+      osFreeMb: 3700,
+      osTotalMb: 16384,
+      agyFamilyMb: 1200,
+      lsMemoryMb: 100,
+      gomemlimitCurrent: '',
+      summaries: new Map([[mainId, { title: 'Main', status: 'IDLE', lastModifiedMs: Date.now() - 10000 }]]),
+      checkIdle: async () => ({ idle: true }),
+    });
+    assert.equal(mildRes.shown, false);
+    assert.equal(mildRes.reason, 'nothing-archivable');
+
+    // Level 2 real pressure still notifies
+    const warnRes = await daemon._checkStorageGuardAndNotify({
+      convDir,
+      archiveDir,
+      brainMb: 349,
+      brainCount: 12,
+      osFreeMb: 2000,
+      osTotalMb: 16384,
+      osPressureLevel: 2,
+      agyFamilyMb: 1200,
+      lsMemoryMb: 100,
+      gomemlimitCurrent: '',
+      summaries: new Map([[mainId, { title: 'Main', status: 'IDLE', lastModifiedMs: Date.now() - 10000 }]]),
+      checkIdle: async () => ({ idle: true }),
+    });
+    assert.equal(warnRes.shown, true);
+    assert.equal(warnRes.health.memoryPressureLevel, 2);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test('evaluateWindowsFastLoopGuardSync omits /V, tolerates localized no-task lines, fails closed & supports 2000ms loop throttle', () => {

@@ -2101,7 +2101,9 @@ return;
 }
 if (!_hasValidCtx(ctx)) { activeSection || activePanel ? _unmntSec() : _setReady(false); return; }
 var trigChanged = Boolean(_mntTrig && curTr && _mntTrig !== curTr && (!_MS || !_MS.areLinkedTriggers(_mntTrig, curTr, null, ctx, _rdAgFiber)));
-if (activePanel !== panel || !activeSection || !panel.contains(activeSection) || trigChanged) { _unmntSec(); _mntSec(panel, ctx, curTr); }
+var didMount = activePanel !== panel || !activeSection || !panel.contains(activeSection) || trigChanged;
+var wasOt = panel.getAttribute(_A_OT) === "true";
+if (didMount) { _unmntSec(); _mntSec(panel, ctx, curTr); }
 else {
 syncPanelShell(panel);
 _setTxt(activeSection.querySelector(".ces-ag-effort-title"), resolveEffortTitle(doc, win));
@@ -2110,6 +2112,7 @@ activeMount?.refresh?.();
 _setReady(Boolean(activeMount && activeSection));
 var liveProf = getActiveProfile(ctx);
 _syncAgDom(ctx, liveProf); _sySubs(panel, ctx, liveProf); panel.__cesAgSyncUsageTrack?.(); notifySeatListeners();
+if ((didMount || !wasOt) && activeSection && panel.getAttribute(_A_OT) === "true") _syP();
 });
 }
 var onMC=null;
